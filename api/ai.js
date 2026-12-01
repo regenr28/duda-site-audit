@@ -66,7 +66,7 @@ const AGENCIES = (process.env.AGENCY_NAMES || 'Detailers Roadmap, 8bit Creative'
 const ALT_VERDICTS = ['describes_image', 'this_business', 'partner_logo', 'other_business', 'wrong_location', 'placeholder', 'unclear'];
 const TEXT_TYPES = ['other_business', 'wrong_location', 'name_variant'];
 const PROOF_TYPES = ['spelling', 'grammar', 'wordchoice', 'punctuation', 'incomplete'];
-const FIT_TYPES = ['wrong_service', 'wrong_city', 'name_variant', 'editor_note', 'geo'];
+const FIT_TYPES = ['wrong_service', 'wrong_city', 'name_variant', 'editor_note', 'unfinished', 'geo'];
 const FIT_PARTS = ['title', 'h1', 'desc', 'body'];
 // How a place named on a page relates to the place it is judged against (wrong_city / wrong_location).
 const REL_TYPES = ['same', 'inside', 'contains', 'nearby', 'unrelated', 'unknown'];
@@ -441,11 +441,13 @@ Report:
   When you cannot tell what the page is meant to offer (the parts point different ways and nothing settles it), still report it but set "clarify": true and say in "reason" what is unclear.
 - "wrong_city": the title, H1, meta description or copy presents the page as being for a DIFFERENT town than the one in its address (the Temple page whose heading says "Copperas Cove's top provider"). On a town's page, other towns may be mentioned only in passing ("we also serve…", "minutes from…"). The business's own name may contain a town (e.g. "Harker Heights Ceramic Coatings"): that is the name, not a location claim. The town comes from the ADDRESS, never from where the business is: a page whose address names a town (/brentwood-window-tinting, /locations/temple-tx) is meant to say that town even when the shop is in another town. Never report a page for naming its own address's town, and never suggest replacing it with the business's town. When the address names NO town (/paint-protection-film, /about), the business's own town from the business details is correct anywhere on the page ("Franklin, TN's top choice for PPF"): never report it. A town inside the county or region the address targets (Willow Grove on /car-detailing-montgomery-county-pa) belongs to that page's area: not wrong_city; if the wording could read as a shop location claim ("Detailing experts in Willow Grove"), report it only with "clarify": true and a wording suggestion. Use your knowledge of geography, not exact name matching.
 - "name_variant": this business's name written differently from its official name, including a missing or extra letter or "s" ("Ceramic Coating" for "Ceramic Coatings"), in any capitals.
-- "editor_note": a note from a writer, the agency or the client left in the text: "[Matthew: confirm this is free before publishing.]", "TBD", "insert photo here", "need price from client", a stray default label like "Button" sitting in the copy.
+- "editor_note": ONLY an internal instruction, note or placeholder left in the text by a writer, the agency or the client: "[Matthew: confirm this is free before publishing.]", "TBD", "insert photo here", "need price from client", "confirm price with client", "Lorem ipsum", a stray default label like "Button" sitting in the copy. A sentence that seems to stop early is NEVER an editor_note.
+- "unfinished": a sentence ON THE PAGE that really stops mid-sentence: it is followed by ¶ (the next paragraph) or by another sentence, inside the copy shown. Quote its last words exactly, ending where it stops (max 20 words). Never use it for the end of the copy shown.
+THE COPY MAY BE SHORTENED BY THE AUDIT. Long pages are shown only in part: the copy then ends with a marker in square brackets that starts "[\u2026 audit cut". That cut is the audit's, not the website's: the page goes on after it. Copy that ends at the marker, mid-word or without punctuation is NOT evidence that the website is unfinished and is never "unfinished" or "editor_note"; never quote words that run into the marker. Paragraphs are separated by ¶; a paragraph that ends without a full stop before ¶ may be a heading, a list item or a label, which is fine.
 - "geo": for each place listed under "Other places named on it", say whether it lies INSIDE the area the address names (a town inside the county or region; a neighbourhood inside the town): {"type":"geo","town":"<the place>","area":"<the address's place>","inside":true|false|null,"confidence":<0..1>,"reason":"<max 15 words>"}. Use real geography (West Chester is in Chester County, PA). Never decide from similar names or shared words ("Chester" is not "West Chester"; "Chester County" is not the town of Chester). Use null when you do not know. A town inside the county is NOT wrong_city on that county's page: naming it there is only a targeting choice; inside or not says nothing about where the shop is.
 For every "wrong_city", judge the place in context, not by matching names: the address is supporting evidence, not a rule that the title or H1 must repeat its town. Give "relation": how the quoted place relates to the address's place: "same", "inside" (the quoted place lies inside the address's area), "contains" (the quoted place contains it: a Warminster page whose H1 says Bucks County — Warminster is in Bucks County), "nearby", "unrelated" or "unknown" — in either direction, from real geography, never from similar names. Give "contradiction": the specific contradiction in one sentence. A place that is "same", "inside" or "contains" is NOT wrong_city: a page may speak to its wider county or a town within it; at most it is an optional SEO targeting idea — then set "optional": true. Tell a passing reference from the page's main subject, and the business's physical location (Business details) from the audience it serves. If the relation cannot be established, set "clarify": true and say what needs confirming. Never invent service-area exclusions, and confidence is not evidence.
 Quote the exact words. "part" says where: "title", "h1", "desc" (meta description) or "body". Be strict about the address: the shop owner reads these pages. But do not report pages that are fine. Most pages are fine: return nothing for them.
-Respond with JSON only: {"results":[{"i":<page number>,"type":"wrong_service|wrong_city|name_variant|editor_note|geo","part":"title|h1|desc|body","quote":"<exact words, max 20 words>","confidence":<0..1>,"reason":"<max 25 words, plain English>","suggestion":"<the corrected words, or empty>","clarify":<true only when the intended offering or the place is unclear>,"relation":"<same|inside|contains|nearby|unrelated|unknown (wrong_city only)>","contradiction":"<wrong_city only: the specific contradiction>","optional":<true for an optional targeting idea>}]}. Use {"results":[]} when every page is fine.`;
+Respond with JSON only: {"results":[{"i":<page number>,"type":"wrong_service|wrong_city|name_variant|editor_note|unfinished|geo","part":"title|h1|desc|body","quote":"<exact words, max 20 words>","confidence":<0..1>,"reason":"<max 25 words, plain English>","suggestion":"<the corrected words, or empty>","clarify":<true only when the intended offering or the place is unclear>,"relation":"<same|inside|contains|nearby|unrelated|unknown (wrong_city only)>","contradiction":"<wrong_city only: the specific contradiction>","optional":<true for an optional targeting idea>}]}. Use {"results":[]} when every page is fine.`;
 const fitPrompt = (b, items) => `${businessHeader(b)}
 PAGES
 ${items.map((x) => `=== [${x.i}] ${String(x.path || '/').slice(0, 120)}
@@ -455,7 +457,20 @@ SEO title: ${String(x.title || '-').slice(0, 160)}
 H1: ${[].concat(x.h1 || []).join(' | ').slice(0, 300) || '-'}
 Meta description: ${String(x.description || '-').slice(0, 300)}
 Headings: ${[].concat(x.heads || []).join(' | ').slice(0, 700) || '-'}
-Copy: ${String(x.excerpt || '').replace(/\s+/g, ' ').slice(0, 2400)}`).join('\n')}`;
+${fitCopy(x)}`).join('\n')}`;
+// The copy as the AI reads it: paragraphs marked with ¶, and where the audit shortened it, a marker that
+// says so (the page goes on). Never cut inside a word here: an excerpt that ends mid-word was read as
+// unfinished website copy. A client that does not say whether it cut (older app) is taken to have cut a
+// copy that reaches the old fixed length.
+const FIT_COPY_MAX = 2600;
+function fitCopy(x) {
+  const raw = String(x.excerpt || '');
+  let kind = x.cut === 'page' || x.cut === 'para' ? x.cut : x.cut === 'none' ? '' : (raw.length >= 2390 ? 'para' : '');
+  let copy = raw.split(' \n ').map((t) => t.replace(/\s+/g, ' ').trim()).filter(Boolean).join(' \u00b6 ');
+  if (copy.length > FIT_COPY_MAX) { const at = copy.lastIndexOf(' ', FIT_COPY_MAX); copy = copy.slice(0, at > 0 ? at : FIT_COPY_MAX); kind = 'para'; }
+  if (!kind) return `Copy (the whole page): ${copy}`;
+  return `Copy (FIRST PART ONLY, shortened by the audit; the page goes on): ${copy} ${kind === 'page' ? '[\u2026 audit cut here: the page goes on with more paragraphs]' : '[\u2026 audit cut here, inside a paragraph: this paragraph and the page go on]'}`;
+}
 
 // A second, stricter read of what the first one called a grammar mistake or unfinished copy. The
 // first pass is told to be careful and still sometimes "corrects" a sentence that was fine; a reader
@@ -546,6 +561,9 @@ async function extraCheck(req, res, b, list, owner) {
     if (proof && (c.r || []).some((r) => (r.type === 'spelling' && r.sv !== 2) || (r.type === 'grammar' && r.gv !== 3))) return todo.push(x);
     // rv 2: a town called wrong before the AI had to say how the places relate and what contradicts: asked again (only those pages).
     if (fit && (c.r || []).some((r) => r.type === 'wrong_city' && r.rv !== 2)) return todo.push(x);
+    // nv 2: a note or unfinished-text answer from before the AI was told where the audit cut the copy
+    // (and before its whole quote was kept) is asked again — only those pages; nothing else is.
+    if (fit && (c.r || []).some((r) => r.type === 'editor_note' && r.nv !== 2)) return todo.push(x);
     (c.r || []).forEach((r) => results.push(Object.assign({}, r, { i: Number(x.i), cached: true })));
   });
   let used = null;
@@ -569,7 +587,7 @@ async function extraCheck(req, res, b, list, owner) {
       const confidence = Math.max(0, Math.min(1, Number(x.confidence) || 0));
       const r = fit
         ? (x.type === 'geo' ? (String(x.town || '').trim() ? { type: 'geo', town: String(x.town).slice(0, 80), area: String(x.area || '').slice(0, 80), inside: x.inside === true ? true : x.inside === false ? false : null, confidence, reason: String(x.reason || '').slice(0, 200) } : null)
-          : FIT_TYPES.includes(x.type) ? { type: x.type, part: FIT_PARTS.includes(x.part) ? x.part : 'body', quote: String(x.quote || '').slice(0, 240), confidence, reason: String(x.reason || '').slice(0, 240), suggestion: String(x.suggestion || '').slice(0, 240), ...(x.clarify === true ? { clarify: true } : {}),
+          : FIT_TYPES.includes(x.type) ? { type: x.type, part: FIT_PARTS.includes(x.part) ? x.part : 'body', quote: String(x.quote || '').slice(0, 1200), confidence, ...(x.type === 'editor_note' || x.type === 'unfinished' ? { nv: 2 } : {}), reason: String(x.reason || '').slice(0, 240), suggestion: String(x.suggestion || '').slice(0, 240), ...(x.clarify === true ? { clarify: true } : {}),
             ...(x.type === 'wrong_city' ? { rv: 2, relation: REL_TYPES.includes(x.relation) ? x.relation : 'unknown', contradiction: String(x.contradiction || '').slice(0, 240), ...(x.optional === true ? { optional: true } : {}) } : {}) } : null)
         : proof
         ? (PROOF_TYPES.includes(x.type) ? { type: x.type, quote: String(x.quote || '').slice(0, 200), confidence, reason: String(x.reason || '').slice(0, 200), suggestion: String(x.suggestion || '').slice(0, 200), sv: 2, gv: 3, ...(x.clarify === true ? { clarify: true } : {}), ...(x.optional === true && x.clarify !== true && x.type !== 'incomplete' ? { optional: true } : {}) } : null)

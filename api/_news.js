@@ -4,6 +4,12 @@
 
 export const NEWS = [
   {
+    id: '2026-12-01-cut-not-unfinished', date: '2026-12-01', audience: 'all', tag: 'Checks',
+    title: 'Text the audit shortened is no longer reported as unfinished',
+    what: 'On long pages (blogs above all) the AI reads only the first part of the copy. That part used to be cut at a fixed length, sometimes mid-word, and the cut was then reported as a critical \u201cnote left in the text\u201d (\u201cWhen it comes to DIY detai\u201d). The AI now reads whole paragraphs, is told where the audit cut, and every \u201cunfinished\u201d answer is checked against the page\u2019s own paragraph before it becomes an item. A sentence that really stops on the page is an <b>Unfinished sentence</b> warning; real notes and placeholders (\u201cTBD\u201d, \u201cinsert image here\u201d) are still critical. Earlier false notes close as the app\u2019s mistake on the next scan.',
+    where: ['<b>Walkthrough:</b> an audit \u2192 <b>Apply check updates</b> (or <b>Rescan</b>), then the Content items.'],
+  },
+  {
     id: '2026-11-28-links-home', date: '2026-11-28', audience: 'all', tag: 'Notifications',
     title: 'Slack links open the app again, not a Vercel sign-in page',
     what: 'Links in Slack messages sent by the automatic checks pointed at a one-off Vercel address that asks for a Vercel sign-in. They now always point at the app\u2019s own address.',

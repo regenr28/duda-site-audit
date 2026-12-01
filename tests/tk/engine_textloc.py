@@ -33,9 +33,11 @@ with sync_playwright() as p:
     r2 = pg.evaluate("""() => {
       const A = window.DudaAudit;
       const truth = A.buildTruth({ site: { site_business_info: { business_name: 'Menard Premium Detailing' } }, content: {} }, null, null);
-      const fit = [{ path: '/high-performance-vehicles', title: 'PPF', h1: [], description: '' }];
       const para = "By applying PPF, you're investing in an additional layer of durability that helps maintain that showroom sheen.";
-      const locate = (path, quote, cont) => (cont && para.toLowerCase().includes(String(quote).toLowerCase().replace(/^"|"$/g, '')) ? { selector: 'p', continues: true } : null);
+      // Update 241: the page read carries the page's own paragraphs (as a scan gives it), and every note or
+      // unfinished answer is checked against them.
+      const fit = [Object.assign({ path: '/high-performance-vehicles', title: 'PPF', h1: [], description: '' }, A.fitSource({ blocks: [{ sel: 'p.a', text: para }, { sel: 'p.b', text: 'Packages from $1,200. [Mike: add prices]' }] }))];
+      const locate = () => null;
       const issues = [
         { i: 0, type: 'editor_note', part: 'body', quote: 'By applying PPF,', confidence: 0.95, reason: 'Sentence fragment cut off mid-thought; appears to be incomplete copy.', suggestion: 'Complete the sentence or remove the trailing comma.' },
         { i: 0, type: 'editor_note', part: 'body', quote: '[Mike: add prices]', confidence: 0.95, reason: 'Note to the team left in the copy', suggestion: '' },

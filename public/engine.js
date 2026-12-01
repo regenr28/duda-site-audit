@@ -737,6 +737,18 @@
         'The AI now says how a place relates to the page\u2019s place (the same, inside it, the county around it, unrelated or unknown) and states the specific contradiction. A Warminster page whose H1 speaks to Bucks County is no longer a wrong town. A town called wrong without a stated contradiction, or with a relation the AI cannot establish, is For clarification, not critical; a different town name found by the rules alone stays a question until the geography is answered. A claim that the business is physically somewhere is still checked against its confirmed locations',
       ],
     },
+    {
+      v: 65,
+      date: '2026-12-01',
+      title: 'Text the audit shortened is never reported as unfinished',
+      fixes: ['AI_PAGE_NOTE'],
+      scope: { fixes: ['AI_PAGE_NOTE'], ai: true },
+      items: [
+        'The AI reads only the first part of a long page. That part used to be cut at a fixed length, sometimes in the middle of a word (\u201cWhen it comes to DIY detai\u201d), and the AI then reported the cut as copy left unfinished, as a critical \u201cnote left in the text\u201d. The part it reads now ends at a whole paragraph or the end of a sentence, and the AI is told where the audit cut it and that the page goes on',
+        'Every \u201cunfinished\u201d answer is now checked against the page\u2019s own paragraph before it becomes an item: when the paragraph goes on after the quoted words, nothing is reported. A sentence that really stops on the page is reported as an unfinished sentence (a warning), with the words the page has. \u201cNote left in the text\u201d is kept for real notes and placeholders (\u201cconfirm price with client\u201d, \u201cinsert image here\u201d, \u201cTBD\u201d), which stay critical',
+        'Pages with long blogs are checked against their own text too (before, a website with hundreds of posts could leave a page out of that check). When a page\u2019s text cannot be checked, its items stay as they are and nothing new is reported for it',
+      ],
+    },
   ];
   const CHECKS_VERSION = CHECK_RELEASES[CHECK_RELEASES.length - 1].v;
   /** Releases of the check list newer than the one a scan ran with. Scans older than this feature count as v1. */
@@ -2783,7 +2795,9 @@
         const t = textNoLabels(el);
         if (t.length < 12 || seenP.has(t)) return;
         seenP.add(t);
-        prose.push({ el, text: t.slice(0, 3000) });
+        // The text read by proofreading stays at 3000 characters; a longer paragraph keeps its whole text
+        // too, so the page-fit check can see where it really ends (its excerpt is never taken for the page).
+        prose.push({ el, text: t.slice(0, 3000), ...(t.length > 3000 ? { whole: t.slice(0, 20000) } : {}) });
       });
     }
     // A web designer's credit ("Website by …"), above all one hidden from visitors: Google and SEO
@@ -3274,7 +3288,9 @@
         const sec = !hd ? sectionOf(x.el) : '';
         return { text: x.text, selector: uniqueSelector(x.el), location: locationOf(x.el), hiddenBy: hiddenReason(x.el, device) || '', ...(hd ? { heading: hd.tagName } : {}), ...(sec ? { sec } : {}), ...(para && para.length > x.text.length + 2 && para.length < 3000 ? { para } : {}) };
       }),
-      prose: prose.map((x) => ({ text: x.text, selector: uniqueSelector(x.el), location: locationOf(x.el), hiddenBy: hiddenReason(x.el, device) || '' })),
+      prose: prose.map((x) => ({ text: x.text, ...(x.whole ? { whole: x.whole } : {}), selector: uniqueSelector(x.el), location: locationOf(x.el), hiddenBy: hiddenReason(x.el, device) || '' })),
+      // 400 paragraphs is where reading stops: the page's text may go on past them.
+      proseCapped: prose.length >= 400,
       ...(ctx.copy ? { copy: pageCopy(body, device) } : {}),
       fonts,
       meta: { forms: realForms.length, ...(formChoices.length ? { formChoices } : {}), ...(policies.length ? { policies } : {}), title, description: desc, h1: h1s.map((h) => clean(h.textContent)), favicon: hasFavicon, touchIcon: hasTouchIcon, ...(schemaBiz ? { schemaBiz } : {}),
@@ -4153,6 +4169,10 @@
           });
           r.textIndex.forEach((x) => textIdx.push(Object.assign({ path, device }, x)));
           if (proseIdx.length < 6000) (r.prose || []).forEach((x) => proseIdx.push(Object.assign({ path, device }, x)));
+          // The page's own body paragraphs, whole and in reading order, straight from its HTML: what an AI
+          // read of this page is checked against. Kept per page, so the website-wide limits above never
+          // leave a page without its source. Not saved with the audit.
+          if (device === devices[0]) info.src = { blocks: (r.prose || []).filter((x) => x.location === 'Body' && !DEFAULT_LABEL.test(String(x.text || '').trim())).map((x) => ({ sel: x.selector, text: x.whole || x.text })), capped: !!r.proseCapped };
           if (device === devices[0] && pageLinks.length < 8000) (r.links || []).forEach((x) => { if (x.location === 'Body' && x.to) pageLinks.push(Object.assign({ path }, x)); });
           if (device === devices[0]) (r.links || []).forEach((x) => {
             const k = [x.text.toLowerCase(), x.to, (x.frag || '').toLowerCase(), x.context.toLowerCase(), x.anchor ? path : ''].join('|');
@@ -4293,13 +4313,20 @@
     // Whole paragraphs (links and bold words in place): pieces cut at a link or a bold word read as
     // unfinished sentences ("By applying PPF," then the rest in bold) and were reported as notes left in.
     const bodyOf = {};
+    const blocksOf = {};
+    Object.values(pageInfo).forEach((p) => { if (p.src && p.src.blocks.length) blocksOf[p.path] = p.src.blocks.slice(0, 400); });
     proseIdx.forEach((x) => { if (x.device !== devices[0] || x.location !== 'Body' || DEFAULT_LABEL.test(String(x.text || '').trim())) return; const b = bodyOf[x.path] || (bodyOf[x.path] = []); if (b.length < 400) b.push(x.text); });
     const hasProse = new Set(Object.keys(bodyOf));
     textIdx.forEach((x) => { if (hasProse.has(x.path)) return; if (x.device !== devices[0] || x.location !== 'Body' || x.heading || DEFAULT_LABEL.test(String(x.text || '').trim())) return; const b = bodyOf[x.path] || (bodyOf[x.path] = []); if (b.length < 400) b.push(x.text); });
-    const fitPages = Object.values(pageInfo).filter((p) => !p.notFound && !p.error).map((p) => ({
-      path: p.path, title: p.title || '', description: p.description || '', h1: (p.fit && p.fit.h1) || (p.h1 ? [{ text: p.h1, selector: 'h1' }] : []),
-      heads: (p.fit && p.fit.heads) || [], body: (bodyOf[p.path] || []).join(' \n '),
-    }));
+    // Each page's copy for the AI comes from its own paragraphs (blocksOf), whole: never pieces cut at a
+    // link. The old path (bodyOf) is kept only for a page read without them.
+    const fitPages = Object.values(pageInfo).filter((p) => !p.notFound && !p.error).map((p) => {
+      const blocks = blocksOf[p.path] || (bodyOf[p.path] || []).map((text) => ({ sel: '', text }));
+      return {
+        path: p.path, title: p.title || '', description: p.description || '', h1: (p.fit && p.fit.h1) || (p.h1 ? [{ text: p.h1, selector: 'h1' }] : []),
+        heads: (p.fit && p.fit.heads) || [], body: blocks.map((b) => b.text).join(' \n '), blocks, srcCapped: !blocksOf[p.path] || !!(p.src && p.src.capped),
+      };
+    });
     pageFitFindings(fitPages, truth).forEach((f) => raw.push(f));
 
     // The website's typefaces, and the text that doesn't use them
@@ -4490,7 +4517,7 @@
       buttons: Object.fromEntries(Object.values(pageInfo).filter((p) => p.buttons).map((p) => [p.path, p.buttons])),
       // keepCopy: each page's own copy, in reading order (headings and paragraphs). Not saved with the audit.
       ...(opts.keepCopy ? { copy: Object.fromEntries(Object.values(pageInfo).filter((p) => p.copy).map((p) => [p.path, p.copy])) } : {}),
-      fit: fitPages.map((p) => ({ path: p.path, title: p.title, description: p.description, h1: p.h1.map((h) => h.text), h1Sel: (p.h1[0] && p.h1[0].selector) || '', heads: p.heads.slice(0, 14), excerpt: p.body.slice(0, 2400), urlServices: servicesOfPath(p.path), urlPlace: placeOfPath(p.path) || slugTown(p, areaMap) })),
+      fit: fitPages.map((p) => ({ path: p.path, title: p.title, description: p.description, h1: p.h1.map((h) => h.text), h1Sel: (p.h1[0] && p.h1[0].selector) || '', heads: p.heads.slice(0, 14), ...fitSource(p), urlServices: servicesOfPath(p.path), urlPlace: placeOfPath(p.path) || slugTown(p, areaMap) })),
       externalLinks: external.size,
       images: images.size,
       alts: Array.from(altMap.values()),
@@ -4741,6 +4768,165 @@
   }
 
   /**
+   * The copy an AI page read is shown, built from the page's own paragraphs (blocks: [{ sel, text }]),
+   * and where every part of it came from. Whole paragraphs are taken while they fit the budget; when the
+   * next one does not, it is either cut at the end of a sentence (when there is room for one) or left
+   * out. Nothing is ever cut inside a word. Returns:
+   *   excerpt  – the text, paragraphs joined by " \n " (the same text as before when the page fits whole,
+   *              so remembered answers for those pages stay valid)
+   *   cut      – '' (the whole page), 'page' (later paragraphs left out) or 'para' (the last paragraph shown
+   *              continues on the page)
+   *   segs     – per paragraph shown: { b (index into src), start, end (in the excerpt), from, to (in the
+   *              paragraph), len (the paragraph's full length), cut }
+   *   src      – the page's paragraphs, whole (what every answer is checked against); srcCapped when the page
+   *              may have more text than was read
+   */
+  const FIT_BUDGET = 2400;
+  const FIT_SEP = ' \n ';
+  function sentenceCut(t, room) {
+    if (room < 1) return '';
+    const head = t.slice(0, room + 1);
+    let at = -1; const re = /[.!?…]["'”’)\]]*(?=\s)/g; let m;
+    while ((m = re.exec(head)) && m.index + m[0].length <= room) at = m.index + m[0].length;
+    if (at >= Math.min(room * 0.3, 200)) return t.slice(0, at);
+    const sp = head.slice(0, room).lastIndexOf(' ');
+    return sp > 0 ? t.slice(0, sp).replace(/[\s,;:–—-]+$/, '') : '';
+  }
+  function fitExcerpt(blocks, budget) {
+    budget = budget || FIT_BUDGET;
+    const segs = []; let out = ''; let cut = '';
+    for (let b = 0; b < (blocks || []).length; b++) {
+      const t = String(blocks[b].text || ''); if (!t) continue;
+      const start = out ? out.length + FIT_SEP.length : 0;
+      if (start + t.length <= budget) { out += (out ? FIT_SEP : '') + t; segs.push({ b, start, end: start + t.length, from: 0, to: t.length, len: t.length }); continue; }
+      const room = budget - start;
+      // Part of the next paragraph only when a sentence or more fits; never part of a word.
+      const piece = room >= 160 || !segs.length ? sentenceCut(t, room) : '';
+      if (piece) { out += (out ? FIT_SEP : '') + piece; segs.push({ b, start, end: start + piece.length, from: 0, to: piece.length, len: t.length, cut: true }); cut = 'para'; }
+      else cut = 'page';
+      break;
+    }
+    return { excerpt: out, cut, segs };
+  }
+  function fitSource(p) {
+    const blocks = (p.blocks || []).filter((x) => x && x.text);
+    const ex = fitExcerpt(blocks);
+    return { excerpt: ex.excerpt, cut: ex.cut, segs: ex.segs, src: blocks.map((x) => ({ sel: x.sel || '', text: x.text })), srcCapped: !!p.srcCapped };
+  }
+
+  /**
+   * Where an AI's quoted words stop, checked against the page's own text — so an answer about the audit's
+   * own cut ("safer for you" when the page says "safer for your car") is never taken for unfinished copy.
+   * The quote is matched word by word (punctuation, quote marks, links and bold words make no difference);
+   * its last word may be the start of a longer word on the page (then the sentence goes on: cut mid-word).
+   * Only the END of the quote is the cut-off point checked: a quote whose first words match a paragraph
+   * that goes on proves nothing about a later sentence. "…" in a quote skips words; the part after the
+   * last "…" is the cut-off point.
+   *
+   * Looks first where the AI saw the words (the excerpt it was sent, mapped back to each paragraph through
+   * segs), then anywhere in the page's paragraphs. Returns:
+   *   { state: 'continues' | 'ends' | 'complete' | 'missing' | 'unverified', sel, b, midWord, tail }
+   *   continues  – the paragraph goes on after the words (the quote ended where the audit cut, or mid-word)
+   *   ends       – the paragraph really stops right after the words, with no closing punctuation
+   *   complete   – the paragraph stops after the words, and is a finished sentence
+   *   missing    – the words are not on the page (the page's text was read in full)
+   *   unverified – no page text to check against, or the words were not found and the page was not read in full
+   */
+  const WORD_RE = /[\p{L}\p{N}]+/gu;
+  const HAS_WORD = /[\p{L}\p{N}]/u;
+  function wordsOf(text) {
+    const s = String(text || '').replace(/[‘’ʼ]/g, "'");
+    const out = []; let m; WORD_RE.lastIndex = 0;
+    while ((m = WORD_RE.exec(s))) out.push({ w: m[0].toLowerCase(), s: m.index, e: m.index + m[0].length });
+    return out;
+  }
+  function quoteTail(quote) {
+    const parts = String(quote || '').replace(/^\s*["“‘']+|["”’']+\s*$/g, '').split(/…|\.{3}/).map((x) => wordsOf(x).map((t) => t.w)).filter((x) => x.length);
+    const last = parts.length ? parts[parts.length - 1] : [];
+    return last.slice(-12);
+  }
+  function seqHits(toks, q) {
+    const hits = []; const n = q.length; if (!n) return hits;
+    for (let i = 0; i + n <= toks.length; i++) {
+      let ok = true;
+      for (let k = 0; k < n && ok; k++) {
+        const w = toks[i + k].w, x = q[k];
+        if (k === n - 1) ok = w === x || w.startsWith(x);
+        else if (k === 0 && n > 1) ok = w === x || w.endsWith(x);
+        else ok = w === x;
+      }
+      if (ok) hits.push({ i, j: i + n - 1, partial: toks[i + n - 1].w !== q[n - 1] });
+    }
+    return hits;
+  }
+  /** Does a paragraph end as a finished sentence (or introduce a list with a colon)? */
+  function endsFinished(text) { return /[.!?…:]["'”’)\]]*\s*$/.test(String(text || '').trim()); }
+  /** A paragraph whose last words leave a sentence hanging ("…lasts for", "…your vehicle and"). */
+  const DANGLING = new Set('a an the and or but nor to of for with in on at by from as that which who whose your our their its this these those is are was were be been will can could would should may might than then so such into onto about over under after before because while if when where'.split(' '));
+  function danglingEnd(text) {
+    const t = String(text || '').trim(); if (!t || endsFinished(t)) return false;
+    if (/[,;–—-]$/.test(t)) return true;
+    const w = wordsOf(t); return w.length >= 6 && DANGLING.has(w[w.length - 1].w);
+  }
+  function cutoffInSource(pg, quote) {
+    const q = quoteTail(quote);
+    if (!q.length) return { state: 'missing', tail: '' };
+    const tail = q.join(' ');
+    const src = (pg && pg.src) || null;
+    if (!src || !src.length) return { state: 'unverified', tail };
+    const judge = (text, endPos, partial) => {
+      const rest = String(text).slice(endPos);
+      const mid = partial || /^[\p{L}\p{N}]/u.test(rest);
+      if (mid || HAS_WORD.test(rest)) return { continues: true, midWord: mid };
+      return { continues: false, complete: endsFinished(text) };
+    };
+    // Do the quoted words run right up to where the audit shortened the copy (the end of what the AI saw)?
+    const et0 = pg.excerpt ? wordsOf(pg.excerpt) : [];
+    const shortened = (!!pg.cut && pg.cut !== 'none') || (!(pg.segs || []).length && String(pg.excerpt || '').length >= 2390);
+    const atCut = shortened && et0.length >= q.length && seqHits(et0.slice(et0.length - q.length), q).length > 0;
+    let found = [];
+    // 1. In the excerpt the AI was sent, mapped back to the paragraph each word came from.
+    if (pg.excerpt && (pg.segs || []).length) {
+      const et = wordsOf(pg.excerpt);
+      seqHits(et, q).forEach((h) => {
+        const endPos = et[h.j].e;
+        const seg = pg.segs.find((x) => endPos > x.start && endPos <= x.end); if (!seg) return;
+        const blk = src[seg.b]; if (!blk) return;
+        found.push(Object.assign({ b: seg.b, sel: blk.sel, shown: !seg.cut }, judge(blk.text, seg.from + (endPos - seg.start), h.partial)));
+      });
+    }
+    // 2. Anywhere in the page's paragraphs (the AI may have quoted words it reworded slightly elsewhere).
+    if (!found.length) {
+      src.forEach((blk, b) => {
+        const bt = wordsOf(blk.text);
+        seqHits(bt, q).forEach((h) => found.push(Object.assign({ b, sel: blk.sel, shown: false }, judge(blk.text, bt[h.j].e, h.partial))));
+      });
+    }
+    if (!found.length) return { state: pg.srcCapped ? 'unverified' : 'missing', tail, atCut };
+    const ends = found.find((x) => !x.continues && !x.complete);
+    if (ends) return { state: 'ends', sel: ends.sel, b: ends.b, tail, atCut };
+    const cont = found.filter((x) => x.continues);
+    if (cont.length === found.length) {
+      // The words go on in their paragraph; but a paragraph shown whole that itself stops mid-sentence is
+      // still a real unfinished sentence (the quote only pointed at its start).
+      const hang = cont.find((x) => x.shown && danglingEnd(src[x.b].text));
+      if (hang) return { state: 'ends', sel: hang.sel, b: hang.b, tail, atEnd: true, atCut };
+      return { state: 'continues', sel: cont[0].sel, b: cont[0].b, midWord: cont.some((x) => x.midWord), tail, atCut };
+    }
+    const done = found.find((x) => x.complete);
+    return { state: 'complete', sel: done.sel, b: done.b, tail, atCut };
+  }
+  /** "The text stops at 'tim'": the cut-off point an AI's explanation names, when it names one. */
+  function claimedCutoff(reason) {
+    const m = String(reason || '').match(/\b(?:ends?|ending|stops?|stopping|cut(?:s|ting)? off|breaks? off|trails? off|finish(?:es)?|left)\b[^"“”‘']{0,30}["“‘']([^"”’']{1,80})["”’']/i);
+    return m ? m[1].trim() : '';
+  }
+  /** Words that read as a note or a placeholder ("[Dana: …]", "TBD", "insert photo", "waiting on the client"). */
+  const NOTE_LIKE = /[\[\]{}]|\b(?:tbd|todo|fixme|xxx+|lorem|ipsum|insert|placeholder|confirm|verify|double[- ]check|check with|ask (?:the )?(?:client|owner|shop)|need(?:s|ed)? (?:a |the )?(?:price|photo|image|copy|info|link|approval)|waiting|awaiting|pending|client|writer|editor|internal|note to|add (?:a |the )?(?:photo|image|picture|link|price|text|copy))\b/i;
+  /** An answer about copy that seems cut off, rather than a note left in. */
+  const INCOMPLETE_RE = /incomplete|unfinished|cut[- ]?off|cuts off|truncat|fragment|trail(?:s|ing)? off|trailing|mid[- ]?(?:thought|word|sentence)|stops?\b|ends? (?:abruptly|without|with(?:out)? (?:no )?punctuation|at|mid|before)|abrupt|without (?:punctuation|an ending|ending|continuation|a (?:full stop|period))|breaks? off|left hanging|dangling|hanging|complete (?:it|the sentence|this sentence)|finish (?:it|the sentence)/i;
+
+  /**
    * The AI's read of each whole page against its address (op 'pagefit'):
    * { i (index into fit pages), type: wrong_service | wrong_city | name_variant | editor_note, part: title | h1 | desc | body, quote, confidence, reason, suggestion }
    * When a rule already reported the same thing on that page, the AI's opinion joins that item.
@@ -4756,7 +4942,9 @@
     const key = toks.filter((t) => has(t, pg.title) && has(t, h1));
     return key.length > 0 && (!quote || key.some((t) => has(t, quote)));
   }
-  function applyPageFit(findings, fit, issues, truth, locate) {
+  function applyPageFit(findings, fit, issues, truth, locate, report) {
+    report = report || {};
+    report.unverified = report.unverified || []; report.rejected = report.rejected || 0;
     const RULES = {
       wrong_service: ['AI_PAGE_TOPIC', 'Content', /^PAGE_TOPIC_/, "AI: this page's content doesn't match the service in its address"],
       wrong_city: ['AI_PAGE_CITY', 'Location', /^PAGE_WRONG_CITY/, "AI: this page names a different town than the one in its address"],
@@ -4787,12 +4975,69 @@
         }
       });
     });
+    // A note left in, or a sentence that seems unfinished: checked against the page's own text before it
+    // becomes an item. Returns the answer to carry on with (a real note), or null when it is settled here.
+    const noteOrCut = (v, pg) => {
+      const part = PART[v.part] ? v.part : 'body';
+      // Words that read as a note stay a note whatever the explanation says ("the note stops the sentence").
+      const noteLike = NOTE_LIKE.test(String(v.quote || ''));
+      let incomplete = v.type === 'unfinished' || (INCOMPLETE_RE.test([v.reason, v.suggestion].join(' ')) && !noteLike);
+      // What the words are checked against: the paragraphs for the copy; the SEO title, H1 or description for those.
+      const view = part === 'body'
+        ? (pg.src && pg.src.length ? pg : null)
+        : { src: (part === 'h1' ? [].concat(pg.h1 || []).map((t) => ({ sel: pg.h1Sel || 'h1', text: String(t || '') })) : [{ sel: PART[part][0], text: String((part === 'title' ? pg.title : pg.description) || '') }]).filter((x) => x.text), srcCapped: false };
+      const check = (q) => (view ? cutoffInSource(view, q) : (locate && locate(pg.path, q, 'cutoff')) || { state: 'unverified', tail: quoteTail(q).join(' ') });
+      const chk = check(v.quote);
+      // A "note" whose last word goes on in the page's word ("…detai" of "detailing") is the audit's own cut;
+      // so is ordinary copy that runs right up to where the audit shortened the page.
+      if (!incomplete && (chk.midWord || (chk.atCut && !noteLike))) incomplete = true;
+      const unverified = () => { report.unverified.push({ path: pg.path, type: v.type, quote: String(v.quote || '').slice(0, 300) }); return null; };
+      const reject = (why) => { report.rejected++; (report.why = report.why || []).push({ path: pg.path, why, quote: String(v.quote || '').slice(0, 120) }); return null; };
+      if (!incomplete) {
+        if (chk.state === 'unverified') return unverified();
+        // A note must really be on the page: words the page does not have are not reported.
+        if (chk.state === 'missing') return reject('not on the page');
+        return Object.assign({}, v, { _sel: part === 'body' ? chk.sel || '' : '' });
+      }
+      // The explanation may name another stopping point than the quote ("stops at 'tim'" beside a quote
+      // ending "creating a"): both must hold, or the evidence does not describe one real problem.
+      const claim = claimedCutoff(v.reason);
+      if (claim && quoteTail(claim).length && !chk.tail.endsWith(quoteTail(claim).join(' '))) {
+        const c2 = check(claim);
+        if (c2.state === 'continues' || c2.state === 'complete') return reject('the explanation\'s stopping point goes on on the page');
+      }
+      if (chk.state === 'unverified') return unverified();
+      if (chk.state !== 'ends') return reject(chk.state === 'continues' ? (chk.midWord ? 'cut inside a word by the audit; the page goes on' : 'the paragraph goes on on the page') : chk.state === 'complete' ? 'the sentence is finished on the page' : 'not on the page');
+      // Really unfinished on the page: one item for the paragraph, in the words the page has, not the AI's.
+      const blk = (view ? view.src : [])[chk.b] || {};
+      const ws = wordsOf(blk.text || '');
+      const tail = blk.text && ws.length ? blk.text.slice(ws[Math.max(0, ws.length - 14)].s).trim() : String(v.quote || '');
+      const [psel, location, what] = PART[part];
+      const sel = chk.sel || (part === 'body' && locate && (locate(pg.path, v.quote) || {}).selector) || psel;
+      if (findings.some((f) => /^(TEXT_INCOMPLETE|PLACEHOLDER)$/.test(f.code) && f.selector === sel && (f.pages || [f.path]).includes(pg.path))) return null;
+      const said = `Checked against the page: the ${part === 'body' ? 'paragraph' : what} ends with "${cut(tail, 80)}" and no closing punctuation.`;
+      // The AI's completion only when it is about the words that end the paragraph.
+      const sugg = chk.atEnd ? '' : String(v.suggestion || '');
+      const f = {
+        code: 'TEXT_INCOMPLETE', severity: 'warning', category: part === 'body' ? 'Content' : 'Meta / SEO',
+        message: 'Unfinished sentence: the text stops mid-sentence' + (part === 'body' ? '' : ` (${what})`),
+        found: `"\u2026${tail}"`, expected: sugg ? 'Suggested: ' + sugg : 'Finish the sentence, or remove it',
+        path: pg.path, pages: [pg.path], devices: ['desktop'], visibleOn: ['desktop'], hiddenOn: [],
+        selector: sel, location: part === 'body' ? 'Body' : location, snippet: said,
+        ai: { verdict: 'unfinished', confidence: v.confidence, reason: (said + (v.reason ? ' The AI said: ' + v.reason : '')).slice(0, 400), suggestion: sugg, quote: v.quote, checked: 'source' },
+      };
+      f.id = hash([f.code, f.selector, f.found, f.path].join('|'));
+      if (!findings.some((x) => x.id === f.id)) findings.push(f);
+      return null;
+    };
     (issues || []).forEach((v) => {
       const pg = fit[v.i];
-      const rule = RULES[v.type];
-      if (!pg || !rule || Number(v.confidence) < 0.7) return;
+      if (!pg || Number(v.confidence) < 0.7) return;
       // A Duda "Button" label is the default-label rule's to judge (visible: reported; hidden: left out).
       if (AI_LABEL_ONLY(v.quote, [v.reason, v.suggestion].join(' '))) return;
+      if (v.type === 'editor_note' || v.type === 'unfinished') { v = noteOrCut(v, pg); if (!v) return; }
+      const rule = RULES[v.type];
+      if (!rule) return;
       // "Wrong town" about words that name the town in the page's OWN address is backwards: a
       // /brentwood-window-tinting page saying "…in Brentwood, TN" is right even though the shop is in
       // Franklin. Kept only when the AI's fix keeps the address's town too (another town named beside it).
@@ -4835,11 +5080,6 @@
         }
         same.ai = ai; return;
       }
-      // "Cut off mid-thought": when the page's own paragraph goes on after the quoted words, the sentence
-      // is not unfinished (the AI was shown it in pieces): nothing to report.
-      if (v.type === 'editor_note' && locate && /incomplete|cut off|fragment|unfinished|trailing|mid-thought|mid thought/i.test([v.reason, v.suggestion].join(' '))) {
-        const el = locate(pg.path, v.quote, true); if (el && el.continues) return;
-      }
       const [selector, location, what] = PART[part];
       const top = part !== 'body' || v.type === 'editor_note';
       const f = {
@@ -4856,7 +5096,8 @@
       f.id = hash([f.code, f.selector, f.found, f.message, f.path].join('|'));
       // Words in the page copy: the element that holds them, so the item opens on the page at them
       // (the ID above stays the same as before, so an item already on the audit is the same item).
-      if (f.selector === '(page)' && v.quote && locate) { const el = locate(pg.path, v.quote); if (el) Object.assign(f, { selector: el.selector, location: el.location || f.location }); }
+      if (f.selector === '(page)' && v._sel) f.selector = v._sel;
+      else if (f.selector === '(page)' && v.quote && locate) { const el = locate(pg.path, v.quote); if (el) Object.assign(f, { selector: el.selector, location: el.location || f.location }); }
       if (!findings.some((x) => x.id === f.id)) findings.push(f);
     });
     return sortFindings(findings);
@@ -4932,7 +5173,8 @@
       const category = blk.location === 'Image alt text' ? 'Images / Alt' : where ? 'Meta / SEO' : category0;
       const message = (optional ? 'Optional style improvement (not a mistake)' : v.clarify ? (v.type === 'grammar' ? 'Wording to confirm (no sure correction; a product claim may need checking)' : 'Wording to confirm (the term may be correct)') : message0) + where;
       // Placeholder text the rules already caught ("Lorem ipsum") is one item, not two.
-      if (v.type === 'incomplete' && findings.some((f) => f.code === 'PLACEHOLDER' && f.selector === blk.selector && (f.pages || [f.path]).some((p) => blk.pages.includes(p)))) return;
+      // …and a paragraph the page-fit read already found unfinished (checked against the page) is one item too.
+      if (v.type === 'incomplete' && findings.some((f) => (f.code === 'PLACEHOLDER' || (f.code === 'TEXT_INCOMPLETE' && f.ai && f.ai.checked === 'source')) && f.selector === blk.selector && (f.pages || [f.path]).some((p) => blk.pages.includes(p)))) return;
       const pages = blk.pages.slice().sort();
       const t = blk.text;
       const at = q ? t.toLowerCase().indexOf(q.toLowerCase()) : -1;
@@ -5162,6 +5404,6 @@
     EXEMPT_GROUPS, exemptGroupOf, exemptPath, exemptMatch, exemptRuleFor, exemptIssueRule,
     DEVICES, DEVICE_LABEL, CHECKS_VERSION, CHECK_RELEASES, checksSince, fixedSince, updatePlan, codeIn,
     buildTruth, auditDocument, runScan, extractSchema, mergeDevices, groupAcrossPages, buildFontSystem, fontFindings,
-    matchesBusiness, normPhone, fmtPhone, uniqueSelector, truthWithout, allowedFonts, allowedImages, imageKey, measureImage, graphicReason, hamming, duplicatePhotoFindings, fingerprintPhotos, stockIdOf, editorialStockFindings, stockMeasure, photosUsed, fontOf, fontBase, fontWeight, hiddenReason, placeNameFromUrl, placeIdFromUrl, socialHandle, postLink, isShareLink, isThankYouPath, textRisk, nameVariants, pageFitFindings, placeOfPath, servicesOfPath, applyPageFit, allowKey, allowValueOf, filterAllowed, socialUrl, toCSV, fingerprint, hash, normalizePath, applyAltVerdicts, applyTextIssues, placeContext, placesIn, applyProofIssues, applyLinkVerdicts, applyPhotoVerdicts, finalPage, LEAD_WORDS,
+    matchesBusiness, normPhone, fmtPhone, uniqueSelector, truthWithout, allowedFonts, allowedImages, imageKey, measureImage, graphicReason, hamming, duplicatePhotoFindings, fingerprintPhotos, stockIdOf, editorialStockFindings, stockMeasure, photosUsed, fontOf, fontBase, fontWeight, hiddenReason, placeNameFromUrl, placeIdFromUrl, socialHandle, postLink, isShareLink, isThankYouPath, textRisk, nameVariants, pageFitFindings, placeOfPath, servicesOfPath, applyPageFit, fitExcerpt, fitSource, cutoffInSource, claimedCutoff, allowKey, allowValueOf, filterAllowed, socialUrl, toCSV, fingerprint, hash, normalizePath, applyAltVerdicts, applyTextIssues, placeContext, placesIn, applyProofIssues, applyLinkVerdicts, applyPhotoVerdicts, finalPage, LEAD_WORDS,
   };
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -7696,7 +7696,7 @@
       Object.values(state.fixedChecks || {}).forEach((x) => { if (x && x.code && lastDone && x.at > lastDone && !corrected.includes(x.code)) corrected.push(x.code); });
       if (plan) res.findings = res.findings.filter((f) => A.codeIn(plan.codes, f.code));
       if (!meta) ctr.notChecked = [].concat(ctr.notChecked || [], [{ prefix: 'REDIRECT_', pages: '*' }]);
-      const sum = await store({ op: 'saveScan', id, corrected, notChecked: ctr.notChecked, retiredPages: (res.retired || []).slice(0, 300), ...(only ? { partial: only } : {}), ...(plan ? { codes: plan.codes } : {}), bulk: !!((state.scanning[id] && state.scanning[id].bulk) || opts0.bulk), result: {
+      const sum = await store({ op: 'saveScan', id, corrected, notChecked: [].concat(ctr.notChecked || [], (aiMore && aiMore.notChecked) || []), retiredPages: (res.retired || []).slice(0, 300), ...(only ? { partial: only } : {}), ...(plan ? { codes: plan.codes } : {}), bulk: !!((state.scanning[id] && state.scanning[id].bulk) || opts0.bulk), result: {
         host: fixHost || host, ...(fixHost ? { editorUrl: `https://${fixHost}/home/site/${site.siteId}/home` } : {}), businessName: (truth || res.truth).businessName || site.businessName, truth: truth || res.truth, profiles, ...(res.files ? { files: res.files } : {}), ...(res.schemaBiz ? { schemaBiz: res.schemaBiz } : {}), findings: res.findings, pages: res.pages, fonts: res.fonts || null, photos: res.photos || null,
         scan: { state: 'complete', cv: plan && plan.keepCv ? ((site.scan && site.scan.cv) || 1) : A.CHECKS_VERSION, startedAt, finishedAt: new Date().toISOString(), durationMs: Date.now() - t0, pages: res.pages.length, externalLinks: res.externalLinks, images: res.images, counts: res.counts, log, by: state.me.email, ai: aiSummary, contrast: ctr.summary },
       } });
@@ -8019,12 +8019,19 @@
       const pageKind = (path) => { const x = kindOf.get(path) || {}; return x.blog || /\/(blog|post|news|article)s?\//i.test(path) ? 'blog post' : A.placeOfPath(path) ? 'location / town landing page' : (A.servicesOfPath(path) || []).length ? 'service page' : path === '/' ? 'home page' : 'page'; };
       const townsOf = {};
       res.findings.forEach((f) => { if (/^PAGE_WRONG_CITY(_BODY)?$/.test(f.code) && f.place && f.geo === 'ask') { const l = townsOf[f.path] = townsOf[f.path] || []; const t = f.place.replace(/\b\w/g, (c) => c.toUpperCase()); if (!l.includes(t)) l.push(t); } });
-      const fitItems = fitPages.slice(0, 160).map((p, i) => ({ i: res.fit.indexOf(p), path: p.path, title: p.title, description: p.description, h1: p.h1, heads: p.heads, excerpt: p.excerpt, urlServices: p.urlServices, urlPlace: p.urlPlace, kind: pageKind(p.path), ...(townsOf[p.path] ? { towns: townsOf[p.path].slice(0, 6) } : {}) }));
+      const fitItems = fitPages.slice(0, 160).map((p, i) => ({ i: res.fit.indexOf(p), path: p.path, title: p.title, description: p.description, h1: p.h1, heads: p.heads, excerpt: p.excerpt, cut: p.cut || 'none', urlServices: p.urlServices, urlPlace: p.urlPlace, kind: pageKind(p.path), ...(townsOf[p.path] ? { towns: townsOf[p.path].slice(0, 6) } : {}) }));
       out.fit = { pages: fitItems.length, of: (res.fit || []).length, flagged: 0 };
       const verdicts = await run('pagefit', batches(fitItems, 18000, 6, (x) => (x.excerpt || '').length + 600), 'reading each page against its address', { pages });
       const before = res.findings.length;
-      res.findings = A.applyPageFit(res.findings, res.fit, verdicts, res.truth, wordsLocator(res));
+      // Every note or "unfinished" answer is checked against the page's own text first (report says how it went).
+      const rep = {};
+      res.findings = A.applyPageFit(res.findings, res.fit, verdicts, res.truth, wordsLocator(res), rep);
       out.fit.flagged = res.findings.length - before;
+      if (rep.rejected) { out.fit.cutOff = rep.rejected; log.push(`Page read: ${rep.rejected} answer${rep.rejected === 1 ? '' : 's'} about unfinished text or notes left in did not hold up against the page's own text (the paragraph goes on, or the words are not there) and ${rep.rejected === 1 ? 'was' : 'were'} not reported.`); }
+      // A page whose text could not be checked: nothing new is reported for it, and its items stay exactly as
+      // they were (an unchecked page is no proof that anything was fixed).
+      const unv = [...new Set(rep.unverified.map((x) => x.path))];
+      if (unv.length) { out.fit.unverified = unv.length; out.notChecked = [{ prefix: 'AI_PAGE_NOTE', pages: unv }]; log.push(`Page read: ${unv.length} page${unv.length === 1 ? '' : 's'} could not be checked against ${unv.length === 1 ? 'its' : 'their'} own text (${unv.slice(0, 5).join(', ')}${unv.length > 5 ? '…' : ''}); notes and unfinished text there were not reported, and earlier items stay as they are.`); }
     }
     if (proofItems.length && !out.paused) {
       const issues = await run('proof', batches(proofItems, 16000, 60, (x) => x.text.length), 'proofreading');
@@ -8090,6 +8097,16 @@
     });
   }
   /**
+   * An item's evidence as shown: long quotes are shortened for reading only, with a visible "…" and the
+   * whole text on hover. The item keeps the whole quote, and every check uses it.
+   */
+  function foundShown(found, max) {
+    const t = String(found || ''); max = max || 400;
+    if (t.length <= max) return esc(t);
+    const at = t.lastIndexOf(' ', max); const head = t.slice(0, at > max * 0.6 ? at : max);
+    return `<span title="${esc(t)}">${esc(head)}<span class="faint"> \u2026 (shortened here; ${t.length} characters in all)</span></span>`;
+  }
+  /**
    * Which element on a page holds some words (an AI item's quote), from the blocks of text the scan read:
    * the smallest block on that page that contains them. Returns { selector, location } or null.
    */
@@ -8097,13 +8114,14 @@
     const norm = (t) => String(t || '').toLowerCase().replace(/[\u2018\u2019]/g, "'").replace(/[\u201c\u201d]/g, '"').replace(/[^a-z0-9'"$%&@.,:;!?#-]+/g, ' ').trim();
     const blocks = [].concat(res.prose || [], res.texts || []).filter((b) => b && b.selector && b.selector !== '(page)' && b.text && !/^Head/.test(b.location || ''));
     const prose = (res.prose || []).filter((b) => b && b.text && !/^Head/.test(b.location || ''));
-    return (path, quote, checkCont) => {
-      const q = norm(String(quote || '').replace(/^["\u201c]|["\u201d]$/g, '')).slice(0, 80); if (q.length < 3) return null;
-      // Does a whole paragraph on that page go on after these words (more than a full stop)?
-      if (checkCont) {
-        const hit = prose.find((b) => (!b.pages || !b.pages.length || b.pages.includes(path)) && norm(b.text).includes(q) && /[a-z0-9]/.test(norm(b.text).slice(norm(b.text).indexOf(q) + q.length)));
-        if (hit) return { selector: hit.selector, location: '', continues: true };
+    return (path, quote, mode) => {
+      // Where the quoted words stop, in that page's paragraphs (when the page's own text did not come with
+      // the page read): the same check as the engine's, on the website-wide list, which may be incomplete.
+      if (mode === 'cutoff') {
+        const src = prose.filter((b) => !b.pages || !b.pages.length || b.pages.includes(path)).map((b) => ({ sel: b.selector, text: b.text }));
+        return A.cutoffInSource({ src, srcCapped: true }, quote);
       }
+      const q = norm(String(quote || '').replace(/^["\u201c]|["\u201d]$/g, '')).slice(0, 80); if (q.length < 3) return null;
       let best = null;
       blocks.forEach((b) => {
         if (b.pages && b.pages.length && !b.pages.includes(path)) return;
@@ -12202,7 +12220,7 @@
         </details>` : ''}
         ${sc.ai ? `<details class="scan-more"${uiOpen('scanai') ? ' open' : ''} data-ui="scanai"><summary class="small">${aiShort(sc.ai)} <span class="faint">· details</span></summary><div class="small" style="margin-top:6px">✨ AI reviewed <b>${sc.ai.checked}</b> alt texts${sc.ai.cached ? ` (${sc.ai.cached} from cache)` : ''}: <b>${sc.ai.flagged}</b> flagged${sc.ai.softened ? `, ${sc.ai.softened} logo warning(s) softened` : ''}.
             ${sc.ai.text ? ` Business name and location: <b>${sc.ai.text.blocks}</b> blocks that mention a name, a place or contact details checked${sc.ai.text.skipped ? ` <span class="faint" title="These blocks contain no business name, place or contact detail, so there is nothing in them for this check to get wrong. They are still proofread.">(the other ${sc.ai.text.skipped} have none)</span>` : ''}${sc.ai.text.truncated ? ', the rest left for later' : ''}, <b>${sc.ai.text.flagged}</b> flagged.` : ''}
-            ${sc.ai.fit ? ` Read <b>${sc.ai.fit.pages}</b> pages against their address (service, town, name): <b>${sc.ai.fit.flagged}</b> new item${sc.ai.fit.flagged === 1 ? '' : 's'}.` : ''}
+            ${sc.ai.fit ? ` Read <b>${sc.ai.fit.pages}</b> pages against their address (service, town, name): <b>${sc.ai.fit.flagged}</b> new item${sc.ai.fit.flagged === 1 ? '' : 's'}.${sc.ai.fit.cutOff ? ` ${sc.ai.fit.cutOff} answer${sc.ai.fit.cutOff === 1 ? '' : 's'} about unfinished text did not hold up against the page and ${sc.ai.fit.cutOff === 1 ? 'was' : 'were'} left out.` : ''}${sc.ai.fit.unverified ? ` ${sc.ai.fit.unverified} page${sc.ai.fit.unverified === 1 ? '' : 's'} could not be checked against ${sc.ai.fit.unverified === 1 ? 'its' : 'their'} own text (earlier items there kept as they were).` : ''}` : ''}
             ${sc.ai.proof ? ` Proofread <b>${sc.ai.proof.blocks}</b>${sc.ai.proof.of ? ` of ${sc.ai.proof.of}` : ''} blocks of text: <b>${sc.ai.proof.flagged}</b> spelling, grammar or unfinished.${sc.ai.proof.of && sc.ai.proof.blocks < sc.ai.proof.of ? ' <span class="faint">(the website is very large: see Scan notes)</span>' : ''}` : ''}
             ${sc.ai.links ? ` Buttons and links: <b>${sc.ai.links.checked}</b> of ${sc.ai.links.of} checked for where they go${sc.ai.links.checked < sc.ai.links.of ? ' (the rest plainly match their page)' : ''}, <b>${sc.ai.links.flagged}</b> open the wrong page.` : ''}
             ${sc.ai.aliases && state.ai && state.ai.owner ? `<span class="faint">Answered by ${esc(sc.ai.aliases)}</span>` : ''} <a href="javascript:void 0" class="small" data-ai-status>AI Status ↗</a></div></details>
@@ -12302,7 +12320,7 @@
               <td class="rw-id"><a class="item-id" href="#/site/${esc(s.id)}/item/${f.num}">#${f.num}</a><div><span class="badge sev-${f.severity}">${esc(f.severity)}</span></div><div class="small faint">${esc(f.category)}</div></td>
               <td class="rw-main">
                 <div class="finding-msg">${esc(f.message)}</div>${chips ? `<div class="rw-chips">${chips}</div>` : ''}
-                ${f.found || f.expected ? `<dl class="rw-fe">${f.found ? `<dt>Found</dt><dd class="rw-found">${esc(f.found)}</dd>` : ''}${f.expected ? `<dt>Expected</dt><dd class="rw-exp">${esc(f.expected)}</dd>` : ''}</dl>` : ''}
+                ${f.found || f.expected ? `<dl class="rw-fe">${f.found ? `<dt>Found</dt><dd class="rw-found">${foundShown(f.found)}</dd>` : ''}${f.expected ? `<dt>Expected</dt><dd class="rw-exp">${esc(f.expected)}</dd>` : ''}</dl>` : ''}
                 ${gbpIdNote(s, f)}${ctrChip(f)}${dupWhereRow(f)}${aiNote(f, false)}${aiPendingHtml(f, false)}${verifyBadge(s, f) ? `<div style="margin-top:4px">${verifyBadge(s, f)}</div>` : ''}${recheckBadge(f) ? `<div style="margin-top:4px">${recheckBadge(f)}</div>` : ''}
                 ${rowActs(f)}</td>
               <td class="rw-where"><a href="${esc(previewUrl(s, f.path, dev))}" target="_blank" rel="noopener" class="mono small rw-path" title="${esc(f.path)} · open the ${esc(A.DEVICE_LABEL[dev])} preview">${esc(f.path)}</a>
@@ -14286,7 +14304,7 @@ footer{margin-top:30px;color:#8a919c;font-size:12px}@media print{body{background
         ${f.challenge ? `<div class="note bad" style="margin-top:10px"><b>Reopened by ${esc(f.challenge.byName || f.challenge.by)}</b> — ${f.challenge.was === 'done' ? 'was marked Done, but it is still wrong' : 'was called a False alarm, but it is real'}
           <div class="pj-note">${esc(f.challenge.why)}</div>
           <div class="small faint">${esc(fmtWhen(Date.parse(f.challenge.at)))}${f.challenge.of ? ` · ${esc(nameOf(f.challenge.of))} was told` : ''}</div></div>` : ''}
-        ${f.found ? `<div class="kv"><b>Found:</b> ${esc(f.found)}</div>` : ''}${ctrChip(f)}${proofHtml(s, f)}
+        ${f.found ? `<div class="kv"><b>Found:</b> ${foundShown(f.found)}</div>` : ''}${ctrChip(f)}${proofHtml(s, f)}
         ${f.expected ? `<div class="kv"><b>Expected:</b> ${esc(f.expected)}</div>` : ''}
         ${f.snippet && f.snippet !== f.found ? `<div class="snip">${esc(f.snippet)}</div>` : ''}
         ${isCorrected(s, f) ? `<div class="note fixed-checks" style="margin-top:10px"><b>⚠ The check that produced this item has since been corrected.</b>
