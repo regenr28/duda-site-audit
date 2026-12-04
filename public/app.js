@@ -8285,7 +8285,7 @@
 
   // ---------- "AI check pending" audit items (created when every AI model ran out mid-scan) ----------
   const pendKey = (f) => (f.code === 'AI_PENDING_ALT' ? 'alt|' : 'text|') + (f.path || '/');
-  function stripState(f) { const c = Object.assign({}, f); ['status', 'assignee', 'num', 'comments', 'statusBy', 'statusAt', 'done'].forEach((k) => delete c[k]); return c; }
+  function stripState(f) { const c = Object.assign({}, f); ['status', 'assignee', 'num', 'comments', 'statusBy', 'statusAt', 'done', 'addAt', 'addX', 'backAt'].forEach((k) => delete c[k]); return c; }
   function pendingFindings(kind, list, paused) {
     if (!list || !list.length) return [];
     const byPage = new Map();
@@ -11030,7 +11030,9 @@
       if (ff.cmt && !f.comments) return false;
       if (ff.when && !changedIn(f, ff.when)) return false;
       return true;
-    }).sort(ff.sort === 'changed' ? (a, b) => (Date.parse(stWhen(b).at) || 0) - (Date.parse(stWhen(a).at) || 0) || (a.num || 0) - (b.num || 0) : (a, b) => (a.num || 0) - (b.num || 0));
+    }).sort(ff.sort === 'changed' ? (a, b) => (Date.parse(stWhen(b).at) || 0) - (Date.parse(stWhen(a).at) || 0) || (a.num || 0) - (b.num || 0)
+      : ff.sort === 'added' ? (a, b) => (Date.parse(addWhen(b).at) || 0) - (Date.parse(addWhen(a).at) || 0) || (b.num || 0) - (a.num || 0)
+      : (a, b) => (a.num || 0) - (b.num || 0));
   }
   /**
    * When an item's status last changed, and how: by a person, or closed by a rescan / a corrected check.
@@ -11038,8 +11040,12 @@
    */
   /** Did the item's status change in this period ('today', 'yesterday', '7d'), by the viewer's own clock? */
   const WHEN_LABEL = { today: 'Changed today', yesterday: 'Changed yesterday', '7d': 'Changed in the last 7 days' };
+  // The same periods for items found (or found again) by a scan.
+  const ADD_LABEL = { today: 'Added or back today', yesterday: 'Added or back yesterday', '7d': 'Added or back in the last 7 days' };
+  const whenLabels = () => (state.ff.whenOf === 'added' ? ADD_LABEL : WHEN_LABEL);
+  // Which date the "Changed:" filter reads: the last status change, or when the item was found / came back.
   function changedIn(f, when) {
-    const t = Date.parse(stWhen(f).at || ''); if (!t) return false;
+    const t = Date.parse((state.ff.whenOf === 'added' ? addWhen(f).at : stWhen(f).at) || ''); if (!t) return false;
     const d0 = new Date(); d0.setHours(0, 0, 0, 0); const today = d0.getTime(), day = 86400000;
     if (when === 'today') return t >= today;
     if (when === 'yesterday') return t >= today - day && t < today;
@@ -11054,7 +11060,8 @@
     return true;
   }
   const rangeLabel = () => { const { from, to } = state.ff; const f = (d) => new Date(d + 'T00:00:00').toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' });
-    return from && to ? (from === to ? `Changed on ${f(from)}` : `Changed ${f(from)} \u2013 ${f(to)}`) : from ? `Changed since ${f(from)}` : to ? `Changed until ${f(to)}` : 'Custom dates'; };
+    const w = state.ff.whenOf === 'added' ? 'Added or back' : 'Changed';
+    return from && to ? (from === to ? `${w} on ${f(from)}` : `${w} ${f(from)} \u2013 ${f(to)}`) : from ? `${w} since ${f(from)}` : to ? `${w} until ${f(to)}` : 'Custom dates'; };
   const AUTO_HOW = { 'rescan-gone': 'fixed on rescan', 'check-corrected': 'check corrected', 'recheck-gone': 'gone on recheck', 'retired-page': 'page now redirects', 'came-back': 'back after a rescan', 'still-there': 'still there after rescan', 'ai-unclear': 'AI unsure', 'client-comment': 'client comment', 'reference-changed': 'reference changed', challenged: 'reopened' };
   function stWhen(f) {
     if (f.gone && f.gone.at) return { at: f.gone.at, who: f.gone.byName || nameOf(f.gone.by, ''), how: f.gone.why === 'check-corrected' ? 'check corrected' : f.gone.why === 'retired-page' ? 'page now redirects' : 'fixed on rescan' };
@@ -11063,13 +11070,46 @@
     const how = f.auto && AUTO_HOW[f.auto.why] ? AUTO_HOW[f.auto.why] : '';
     return { at, who: f.stBy ? nameOf(f.stBy, '') : '', how };
   }
-  /** The line under the status: "Nov 26, 3:12 PM · Reymark" or "Nov 26, 3:12 PM · fixed on rescan (Reymark)". */
+  /**
+   * When a scan found the item: { at, kind: 'added' | 'back', approx }. Back = found again by a rescan
+   * after it was closed (the latest time). approx: only known to be there by that date (the oldest
+   * scan the audit still keeps already had it).
+   */
+  function addWhen(f) {
+    if (f.backAt) return { at: f.backAt, kind: 'back', approx: false };
+    if (f.addAt) return { at: f.addAt, kind: 'added', approx: !!f.addX };
+    return { at: '', kind: '', approx: false };
+  }
+  const fmtDay = (t) => new Date(t).toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' });
+  // A time never splits from its AM/PM when the narrow status column wraps.
+  const keepTime = (x) => String(x).replace(/(\d) ([AP]M)\b/g, '$1\u00a0$2');
+  /** One line: "Added Tue, Dec 1, 10:06 PM", "Back Wed, Dec 2, 9:40 AM" or "Added by Fri, Nov 20". */
+  function addLine(f) {
+    const a = addWhen(f); const t = Date.parse(a.at || ''); if (!t) return null;
+    const first = Date.parse(f.addAt || '');
+    const text = a.kind === 'back' ? `Back ${fmtWhen(t)}` : a.approx ? `Added by ${fmtDay(t)}` : `Added ${fmtWhen(t)}`;
+    const tip = a.kind === 'back' ? `Found again by a rescan on ${fmtFull(new Date(t).toISOString())}, after it had been closed${first ? `. First found ${f.addX ? 'by ' + fmtDay(first) : fmtFull(new Date(first).toISOString())}` : ''}`
+      : a.approx ? `Already there in the oldest scan this audit still keeps (${fmtFull(new Date(t).toISOString())}): it may have been found earlier`
+      : `Found by the scan of ${fmtFull(new Date(t).toISOString())}`;
+    return { t, text, tip };
+  }
+  /**
+   * Under the status: when the item was found (or came back), then when its status last changed and
+   * by whom: "Added Tue, Dec 1, 10:06 PM" / "Changed Wed, Dec 2, 9:15 PM · Reymark R".
+   */
   function stWhenHtml(f) {
-    const w = stWhen(f); if (!w.at) return '';
-    const t = Date.parse(w.at); if (!t) return '';
-    const by = w.how ? `${w.how}${w.who ? ` (${w.who})` : ''}` : w.who || '';
-    const label = f.gone ? 'Closed' : (FLABEL[f.status] || 'Changed');
-    return `<div class="st-when" title="${esc(`${label} on ${fmtFull(new Date(t).toISOString())}${by ? ' · ' + by : ''}`)}">${esc(fmtWhen(t))}${by ? `<br><span class="faint">${esc(by)}</span>` : ''}</div>`;
+    const lines = [];
+    const a = addLine(f);
+    if (a) lines.push(`<div class="sw-add" title="${esc(a.tip)}">${esc(keepTime(a.text))}</div>`);
+    const w = stWhen(f); const t = Date.parse(w.at || '');
+    // Reopened because it came back: that IS the "Back" line, not a second change.
+    const sameAsBack = a && f.backAt && !f.gone && f.auto && ['came-back', 'live-back'].includes(f.auto.why) && Math.abs(t - a.t) < 10 * 60000;
+    if (t && !sameAsBack) {
+      const by = w.how ? `${w.how}${w.who ? ` (${w.who})` : ''}` : w.who || '';
+      const verb = f.gone ? 'Closed' : 'Changed';
+      lines.push(`<div class="sw-chg" title="${esc(`${f.gone ? 'Closed' : FLABEL[f.status] || 'Changed'} on ${fmtFull(new Date(t).toISOString())}${by ? ' · ' + by : ''}`)}">${esc(keepTime(`${verb} ${fmtWhen(t)}`))}${by ? ` <span class="faint">\u00b7 ${esc(by)}</span>` : ''}</div>`);
+    }
+    return lines.length ? `<div class="st-when">${lines.join('')}</div>` : '';
   }
 
   let siteComposer = null;
@@ -11970,11 +12010,11 @@
     </div>`;
   }
 
-  const FF_DEFAULTS = { q: '', sev: '', cat: '', dev: '', st: 'active', who: '', loc: '', cmt: false, when: '', from: '', to: '' };
+  const FF_DEFAULTS = { q: '', sev: '', cat: '', dev: '', st: 'active', who: '', loc: '', cmt: false, when: '', whenOf: '', from: '', to: '' };
   /** The filters currently narrowing the list, named the way the person chose them. */
   function activeFilters(ff) {
     const on = [];
-    if (ff.when) on.push(ff.when === 'range' ? rangeLabel() : WHEN_LABEL[ff.when] || ff.when);
+    if (ff.when) on.push(ff.when === 'range' ? rangeLabel() : whenLabels()[ff.when] || ff.when);
     if (ff.sev) on.push({ critical: 'Critical', outdated: 'Outdated', warning: 'Warning', info: 'Info' }[ff.sev] || ff.sev);
     if (ff.st && ff.st !== 'active') on.push(FLABEL[ff.st] || 'All statuses');
     if (ff.cat) on.push(ff.cat === '__ai' ? 'AI-reviewed' : ff.cat);
@@ -12349,9 +12389,10 @@
             <option value="all" ${ff.st === 'all' ? 'selected' : ''}>All (${findings.length})</option>
           </select>
           <input type="search" id="ffq" placeholder="Search, or #12 to jump to an ID…" value="${esc(ff.q)}">
-          <select id="ffwhen" title="Only items whose status changed in this period (pick Done in the status list for what was closed)"><option value="">Changed: any time</option>${Object.entries(WHEN_LABEL).map(([k, l]) => `<option value="${k}" ${ff.when === k ? 'selected' : ''}>${l} (${filteredFindings(s, 'when').filter((f) => changedIn(f, k)).length})</option>`).join('')}<option value="range" ${ff.when === 'range' ? 'selected' : ''}>Custom dates\u2026</option></select>
+          <select id="ffwhenof" title="Which date the period below looks at: when the status last changed, or when a scan found the item (or found it again after it was closed)"><option value="">Status changed</option><option value="added" ${ff.whenOf === 'added' ? 'selected' : ''}>Added or back</option></select>
+          <select id="ffwhen" title="${ff.whenOf === 'added' ? 'Only items a scan found (or found again after they were closed) in this period' : 'Only items whose status changed in this period (pick Done in the status list for what was closed)'}"><option value="">${ff.whenOf === 'added' ? 'Added: any time' : 'Changed: any time'}</option>${Object.entries(whenLabels()).map(([k, l]) => `<option value="${k}" ${ff.when === k ? 'selected' : ''}>${l} (${filteredFindings(s, 'when').filter((f) => changedIn(f, k)).length})</option>`).join('')}<option value="range" ${ff.when === 'range' ? 'selected' : ''}>Custom dates\u2026</option></select>
           ${ff.when === 'range' ? `<span class="ff-range"><label>From <input type="date" id="ffFrom" value="${esc(ff.from || '')}" max="${esc(ff.to || '')}"></label><label>to <input type="date" id="ffTo" value="${esc(ff.to || '')}" min="${esc(ff.from || '')}"></label></span>` : ''}
-          <select id="ffsort" title="Order of the list"><option value="">Sort: by ID</option><option value="changed" ${ff.sort === 'changed' ? 'selected' : ''}>Sort: last status change first</option></select>
+          <select id="ffsort" title="Order of the list"><option value="">Sort: by ID</option><option value="changed" ${ff.sort === 'changed' ? 'selected' : ''}>Sort: last status change first</option><option value="added" ${ff.sort === 'added' ? 'selected' : ''}>Sort: newest added first</option></select>
           <select id="ffcat"><option value="">All categories</option>${findings.some((f) => f.ai) ? `<option value="__ai" ${ff.cat === '__ai' ? 'selected' : ''}>✨ AI-reviewed (${findings.filter((f) => f.ai).length})</option>` : ''}${cats.map((c) => `<option ${c === ff.cat ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>
           <select id="ffloc"><option value="">All locations</option>${locs.map((c) => `<option ${c === ff.loc ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>
           <select id="ffdev"><option value="">All devices</option>${A.DEVICES.map((d) => `<option value="${d}" ${ff.dev === d ? 'selected' : ''}>Visible on ${A.DEVICE_LABEL[d]}</option>`).join('')}<option value="hidden" ${ff.dev === 'hidden' ? 'selected' : ''}>Hidden on all devices</option></select>
@@ -12411,7 +12452,7 @@
     if ($('#ffCmt', body)) $('#ffCmt', body).onclick = () => { ff.cmt = !ff.cmt; renderSite(); };
     runHint();
     $('#ffq') && ($('#ffq').oninput = (e) => { ff.q = e.target.value; const p = e.target.selectionStart; renderSite(); const i = $('#ffq'); i.focus(); i.setSelectionRange(p, p); });
-    [['#ffFrom', 'from'], ['#ffTo', 'to'], ['#ffsort', 'sort'], ['#ffwhen', 'when'], ['#ffst', 'st'], ['#ffcat', 'cat'], ['#ffloc', 'loc'], ['#ffdev', 'dev'], ['#ffwho', 'who']].forEach(([sel, k]) => { const el = $(sel, body); if (el) el.onchange = (e) => { ff[k] = e.target.value; renderSite(); }; });
+    [['#ffFrom', 'from'], ['#ffTo', 'to'], ['#ffsort', 'sort'], ['#ffwhenof', 'whenOf'], ['#ffwhen', 'when'], ['#ffst', 'st'], ['#ffcat', 'cat'], ['#ffloc', 'loc'], ['#ffdev', 'dev'], ['#ffwho', 'who']].forEach(([sel, k]) => { const el = $(sel, body); if (el) el.onchange = (e) => { ff[k] = e.target.value; renderSite(); }; });
     // Custom dates start as today (by the viewer's clock), ready to widen.
     if ($('#ffwhen', body)) $('#ffwhen', body).onchange = (e) => {
       ff.when = e.target.value;
@@ -12500,7 +12541,7 @@
     // happens. Now it says so whether the result is empty or not.
     if ($('#ffClear2', body)) $('#ffClear2', body).onclick = () => { clearFilters(); renderSite(); };
     // A filter that is on should look on, so an empty list is never a mystery.
-    [['#ffwhen', ff.when], ['#ffcat', ff.cat], ['#ffloc', ff.loc], ['#ffdev', ff.dev], ['#ffwho', ff.who], ['#ffst', ff.st !== 'active' ? ff.st : '']]
+    [['#ffwhen', ff.when], ['#ffwhenof', ff.when && ff.whenOf], ['#ffcat', ff.cat], ['#ffloc', ff.loc], ['#ffdev', ff.dev], ['#ffwho', ff.who], ['#ffst', ff.st !== 'active' ? ff.st : '']]
       .forEach(([sel, on]) => { const el = $(sel, body); if (el) el.classList.toggle('filter-on', !!on); });
   }
   async function setFinding(s, ids, changes) {
@@ -14324,6 +14365,7 @@ footer{margin-top:30px;color:#8a919c;font-size:12px}@media print{body{background
         <div class="k" style="margin-top:14px">Status</div>
         ${f.status === 'exempt' && f.exempt ? `<div class="note ex-note">🚫 <b>Exempt</b>: ${f.exempt.kind === 'global' ? `exception set <b>${esc(f.exempt.name)}</b>` : `this website's exception for <span class="mono">${esc(f.exempt.name)}</span>`}${f.exempt.by ? `, added by ${esc(f.exempt.by)}` : ''}${f.exempt.note ? ` · reason: “${esc(f.exempt.note)}”` : ''}. Not checked; remove the exception to check it again. <button class="linkbtn" id="drExList">See audit exceptions</button></div>` : ''}
         <div class="status-btns">${FSTATUS.map((x) => `<button class="sbtn fs-${x.v} ${f.status === x.v ? 'on' : ''}" data-set="${x.v}">${x.label}</button>`).join('')}</div>
+        ${addLine(f) ? `<div class="small faint" style="margin-top:4px" title="${esc(addLine(f).tip)}">${esc(addLine(f).text)}</div>` : ''}
         ${f.statusBy ? `<div class="small faint" style="margin-top:4px">Last changed by ${esc(nameOf(f.statusBy))} · ${esc(fmtFull(f.statusAt))}</div>` : ''}
         ${f.status !== 'exempt' && A.exemptGroupOf(f) ? `<div class="ex-quick">${f.path ? '<button class="linkbtn small" id="drExempt" title="A manufacturer\'s landing page or similar, where this is meant to be different">🚫 Exempt this page…</button>' : ''}${exValueOf(f) ? `<button class="linkbtn small" id="drExemptV" title="Fine anywhere on this website">🚫 Exempt this ${esc(exTypeLabel(exValueOf(f).type).toLowerCase())} on the whole website…</button>` : ''}</div>` : ''}
         ${recheckBadge(f) ? `<div style="margin-top:6px">${recheckBadge(f)}</div>` : ''}

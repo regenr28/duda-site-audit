@@ -5,6 +5,8 @@
 // Keys:  site:<id> (scan results + meta)   index (hash id → summary)   fstate:<id> (hash findingId → {status, assignee})
 //        fnum:<id> (hash findingId → #)   seq:<id>   cmt:<id> (hash commentId → comment)   act:<id> (list)
 //        notif:<email> (list)   notifseen:<email>
+//        fadd:<id> (hash findingId → {a: first found, x: 1 when only "by" that date is known, b: back after a rescan};
+//                   field _bf: older items filled in from the saved scan reports)
 import { metered, redis, P, readBody, requireUser, jparse, packJSON, unpackJSON, newId, now, listUsers, sendEmail, emailShell, esc, appUrl, globalLog, notifyUser, wantsEmail, plainMentions, normEmail, buildId, can, denyUnless } from './_lib.js';
 import { enqueue } from './_queue.js';
 import { biRecord, biHistory, biShape, retiredFrom, isCurrentValue, markOutdated, BI_FIELDS } from './_bi.js';
@@ -37,7 +39,7 @@ function uniqById(list) {
   return out;
 }
 async function loadSite(id) {
-  const [raw, fstate, fnum, cmts] = await redis(['GET', P + 'site:' + id], ['HGETALL', P + 'fstate:' + id], ['HGETALL', P + 'fnum:' + id], ['HGETALL', P + 'cmt:' + id]);
+  const [raw, fstate, fnum, cmts, faddRaw] = await redis(['GET', P + 'site:' + id], ['HGETALL', P + 'fstate:' + id], ['HGETALL', P + 'fnum:' + id], ['HGETALL', P + 'cmt:' + id], ['HGETALL', P + 'fadd:' + id]);
   const site = unpackJSON(raw);
   if (!site) return null;
   // One item per ID. An "AI check resumed" save once sent the auto audit's and hand-written items
@@ -45,6 +47,10 @@ async function loadSite(id) {
   { const n0 = (site.findings || []).length; site.findings = uniqById(site.findings);
     if (site.findings.length !== n0) { try { await redis(['SET', P + 'site:' + id, packJSON(site)]); } catch (e) { /* tidied on the next save */ } } }
   const st = pairs(fstate, true); const nums = pairs(fnum); const comments = Object.values(pairs(cmts, true));
+  // When each item was found (and came back): items from before this was recorded are filled in once
+  // from the scan reports the audit keeps.
+  let adds = pairs(faddRaw, true);
+  if (!(faddRaw || []).includes('_bf')) { try { adds = Object.assign(await backfillAdded(id, site, nums, adds), adds); } catch (e) { /* tried again on the next open */ } }
   // Exceptions (manufacturer pages and values): open items they cover read as Exempt. Worked out
   // fresh on every load, so adding or removing an exception changes the items at once.
   const [gx, sx] = await redis(['GET', P + 'exsets'], ['GET', P + 'exsite:' + site.siteId]);
@@ -72,9 +78,45 @@ async function loadSite(id) {
     if (s.rc) f.recheck = s.rc;
     f.num = nums[f.id] ? Number(nums[f.id]) : f.num || null;
     f.comments = cCount[f.id] || 0;
+    // When it was found: exact, or (x) "by" the oldest scan kept that already had it. A hand-written or
+    // auto audit item carries its own time. Back: the last time a rescan found it again after it was closed.
+    const ad = adds[f.id] || {};
+    const first = ad.a || (f.manual ? (f.autoLive && f.autoLive.first) || f.at || '' : '');
+    if (first) { f.addAt = first; if (ad.x && ad.a) f.addX = 1; }
+    if (ad.b) f.backAt = ad.b;
     delete f.done;
   });
   return { site, comments };
+}
+/**
+ * When the items of an audit were first found, for items from before that was recorded (update 242):
+ * the first saved scan report that has the item's number. When that is the oldest report still kept
+ * and older scans existed (or the history is full), the item may be older: marked x ("found by").
+ * Written once (field _bf), so it never runs again; items found later are written by the scan itself.
+ */
+async function backfillAdded(id, site, nums, have) {
+  const scans = (Array.isArray(site.scans) ? site.scans : []).filter((x) => x && x.auto !== false && x.at).sort((a, c) => String(a.at).localeCompare(String(c.at)));
+  const reps = scans.filter((x) => x.rep);
+  const out = {}; const write = ['_bf', now()];
+  if (reps.length) {
+    const raws = await redis(...reps.map((x) => ['GET', P + 'scanrep:' + id + ':' + x.rep]));
+    // Older scans than the oldest report we can read (or a full history): its items may be older.
+    let k0 = raws.findIndex((r) => !!r);
+    const olderGone = k0 < 0 || scans.indexOf(reps[k0]) > 0 || scans.length >= 40;
+    const firstByNum = {};
+    raws.forEach((raw, k) => {
+      const r = raw ? unpackJSON(raw) : null; if (!r) return;
+      (r.items || []).forEach((it) => { const n = Number(it.n) || 0; if (n && !firstByNum[n]) firstByNum[n] = { a: r.at || reps[k].at, ...(k === k0 && olderGone ? { x: 1 } : {}) }; });
+    });
+    (site.findings || []).forEach((f) => {
+      if (!f || f.manual || (have[f.id] && have[f.id].a)) return;
+      const hit = firstByNum[Number(nums[f.id]) || 0]; if (!hit) return;
+      out[f.id] = Object.assign({}, have[f.id] || {}, hit);
+      write.push(f.id, JSON.stringify(out[f.id]));
+    });
+  }
+  await redis(['HSET', P + 'fadd:' + id, ...write]);
+  return out;
 }
 function pairs(arr, json) {
   const o = {};
@@ -662,9 +704,10 @@ async function handler(req, res) {
       }
       case 'saveScan': {
         if (await denyUnless(res, me, 'site.scan', 'Your role does not allow running scans.')) return;
-        const [raw, fnum, seqRaw] = await redis(['GET', P + 'site:' + b.id], ['HGETALL', P + 'fnum:' + b.id], ['GET', P + 'seq:' + b.id]);
+        const [raw, fnum, seqRaw, faddRaw] = await redis(['GET', P + 'site:' + b.id], ['HGETALL', P + 'fnum:' + b.id], ['GET', P + 'seq:' + b.id], ['HGETALL', P + 'fadd:' + b.id]);
         const site = unpackJSON(raw); if (!site) return res.status(404).json({ error: 'Not found' });
         const r = b.result || {};
+        const adds = pairs(faddRaw, true); const addW = [];
         // A scan of chosen pages only: what it says about THOSE pages replaces what was known about
         // them; everything else on the website (other pages, and the checks that compare the whole
         // website) is kept exactly as it was.
@@ -718,7 +761,7 @@ async function handler(req, res) {
         r.findings = uniqById((r.findings || []).filter((f) => f && !f.manual && !handIds.has(f.id)));
         // Everything the website had before this scan, to tell what has gone since.
         const before = (site.findings || []).filter((f) => f && !f.manual);
-        site.findings = (r.findings || []).map((f) => { const c = Object.assign({}, f); ['status', 'assignee', 'num', 'comments', 'statusBy', 'statusAt', 'done'].forEach((k) => delete c[k]); return c; }).concat(byHand);
+        site.findings = (r.findings || []).map((f) => { const c = Object.assign({}, f); ['status', 'assignee', 'num', 'comments', 'statusBy', 'statusAt', 'done', 'addAt', 'addX', 'backAt'].forEach((k) => delete c[k]); return c; }).concat(byHand);
         // Stable ID numbers: the same issue keeps its # across rescans; new issues get the next number
         const nums = pairs(fnum); let seq = Number(seqRaw || 0); const add = [];
         const RANK = { critical: 0, outdated: 1, warning: 2, info: 3 };
@@ -743,8 +786,12 @@ async function handler(req, res) {
           if (!old) return;
           taken.add(old.id); movedFrom[f.id] = old;
           nums[f.id] = nums[old.id]; add.push(f.id, String(nums[old.id]));
+          // The same item at a new address keeps when it was found.
+          if (adds[old.id]) addW.push(f.id, JSON.stringify(adds[f.id] = adds[old.id]));
         });
-        site.findings.forEach((f) => { if (!nums[f.id]) { seq++; nums[f.id] = seq; add.push(f.id, String(seq)); } });
+        // A new item: found now.
+        const foundAt = now();
+        site.findings.forEach((f) => { if (!nums[f.id]) { seq++; nums[f.id] = seq; add.push(f.id, String(seq)); if (!f.manual) addW.push(f.id, JSON.stringify(adds[f.id] = { a: foundAt })); } });
 
         // ---- items that were there before and are not any more ----
         // Fixing something in the editor and rescanning is the natural way to work, and it should
@@ -803,6 +850,8 @@ async function handler(req, res) {
           const cur = from ? prevSt[from.id] : prevSt[f.id];
           if (autoClosed(cur)) {
             closing.push(f.id, JSON.stringify(Object.assign({}, cur, { status: 'open', updatedBy: me.email, updatedAt: now(), auto: 'came-back', rc: undefined })));
+            // Back on the website: kept beside when it was first found, whatever its status does next.
+            addW.push(f.id, JSON.stringify(adds[f.id] = Object.assign({}, adds[f.id] || (from && adds[from.id]) || {}, { b: foundAt })));
             backN++;
           } else if (cur && cur.status === 'done' && !/^AI_PENDING/.test(String(f.code))) {
             closing.push(f.id, JSON.stringify({ status: 'open', assignee: cur.assignee || '', updatedBy: me.email, updatedAt: now(),
@@ -873,6 +922,7 @@ async function handler(req, res) {
         site.updatedAt = now();
         const cmds = [['SET', P + 'site:' + b.id, packJSON(site)], ['SET', P + 'seq:' + b.id, String(seq)]];
         if (add.length) cmds.push(['HSET', P + 'fnum:' + b.id, ...add]);
+        if (addW.length) cmds.push(['HSET', P + 'fadd:' + b.id, ...addW]);
         await redis(...cmds);
         const c = { critical: 0, outdated: 0, warning: 0, info: 0 };
         site.findings.forEach((f) => { if (!f.gone && c[f.severity] !== undefined) c[f.severity]++; });
@@ -1790,7 +1840,7 @@ async function handler(req, res) {
           completedBy: site.completedBy || '', completedByName: site.completedByName || '', completedAt: site.completedAt || '', addedAt: site.createdAt || site.addedAt || '',
           findings: f.length, cleared: f.filter(cleared).length, comments: (cm || []).length,
           removedBy: me.email, removedByName: me.name, removedAt: now(), reason };
-        await redis(['DEL', P + 'site:' + b.id, P + 'fstate:' + b.id, P + 'fnum:' + b.id, P + 'seq:' + b.id, P + 'cmt:' + b.id, P + 'act:' + b.id, P + 'ailock:' + b.id, P + 'scanlock:' + b.id, P + 'ver:s:' + b.id, ...imgKeys],
+        await redis(['DEL', P + 'site:' + b.id, P + 'fstate:' + b.id, P + 'fnum:' + b.id, P + 'fadd:' + b.id, P + 'seq:' + b.id, P + 'cmt:' + b.id, P + 'act:' + b.id, P + 'ailock:' + b.id, P + 'scanlock:' + b.id, P + 'ver:s:' + b.id, ...imgKeys],
           ['HDEL', P + 'index', b.id], ['HDEL', P + 'scanclaims', b.id], ['HDEL', LINE, b.id], ['HDEL', LORD, b.id], ['HSET', P + 'removed', b.id, JSON.stringify(card)], ['INCR', P + 'ver:index']);
         await trimRemoved();
         await globalLog(me, 'site-delete', `removed the audit for ${site.businessName ? site.businessName + ' (' + site.siteId + ')' : site.siteId} from the Audits list${reason ? ` · ${reason}` : ''}`,

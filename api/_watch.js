@@ -839,7 +839,7 @@ export async function syncAudit(recId, result, opts = {}) {
   { const seen = new Set(); site.findings = (site.findings || []).filter((f) => f && (!f.id || !seen.has(f.id)) && (seen.add(f.id), true)); } // one copy of each item
   const old = new Map((site.findings || []).filter((f) => f.code === 'AUTO_LIVE').map((f) => [f.liveKey, f]));
   const others = (site.findings || []).filter((f) => f.code !== 'AUTO_LIVE');
-  const numAdd = []; const stAdd = []; let added = 0, closed = 0, back = 0, fixed = 0;
+  const numAdd = []; const stAdd = []; const addAdd = []; let added = 0, closed = 0, back = 0, fixed = 0;
   // The Local Business Schema note is not brought across: the audit's own scan already checks it on the home page.
   const live = (result.issues || []).filter((i) => i.type !== 'schema').map((i) => {
     const prev = old.get(i.k); old.delete(i.k);
@@ -857,7 +857,7 @@ export async function syncAudit(recId, result, opts = {}) {
     if (!nums[id]) { seq++; nums[id] = String(seq); numAdd.push(id, String(seq)); added++; }
     const cur = st[id];
     // Auto audit items belong to no one until somebody takes them (not to the website's default assignee).
-    if (cur && cur.status === 'done' && cur.auto === 'live-gone') { stAdd.push(id, JSON.stringify({ status: 'open', assignee: cur.assignee || '-', updatedBy: '', updatedAt: nowIso, auto: 'live-back' })); back++; }
+    if (cur && cur.status === 'done' && cur.auto === 'live-gone') { stAdd.push(id, JSON.stringify({ status: 'open', assignee: cur.assignee || '-', updatedBy: '', updatedAt: nowIso, auto: 'live-back' })); addAdd.push(id, JSON.stringify({ a: (prev && prev.at) || at, b: nowIso })); back++; }
     else if (!cur || (!cur.assignee && !cur.updatedBy)) stAdd.push(id, JSON.stringify(Object.assign({ status: 'open' }, cur || {}, { assignee: '-', updatedBy: (cur && cur.updatedBy) || '', updatedAt: (cur && cur.updatedAt) || nowIso })));
     return f;
   });
@@ -878,6 +878,8 @@ export async function syncAudit(recId, result, opts = {}) {
   const cmds = [['SET', P + 'site:' + recId, packJSON(site)]];
   if (numAdd.length) cmds.push(['HSET', P + 'fnum:' + recId, ...numAdd], ['SET', P + 'seq:' + recId, String(seq)]);
   if (stAdd.length) cmds.push(['HSET', P + 'fstate:' + recId, ...stAdd]);
+  // Back on the live website: when (beside when it was first found), for the line under its status.
+  if (addAdd.length) cmds.push(['HSET', P + 'fadd:' + recId, ...addAdd]);
   if (added || closed || back || fixed) {
     const bits = [added && `added ${added} item${added === 1 ? '' : 's'}`, closed && `closed ${closed} no longer on the live website`, back && `reopened ${back} that came back`,
       fixed && `closed ${fixed} as False alarm: the auto audit's own mistake (${opts.why || 'fixed in the app'})`].filter(Boolean);

@@ -4,6 +4,12 @@
 
 export const NEWS = [
   {
+    id: '2026-12-03-added-date', date: '2026-12-03', audience: 'all', tag: 'Audits',
+    title: 'When each audit item was added, under its status',
+    what: 'Under each item\u2019s status: <b>Added</b> (when a scan found it), or <b>Back</b> (when a rescan found it again after it was closed), then <b>Changed</b> with who, when its status last changed. Items found before today show the date of the scan that first had them (\u201cAdded by Nov 20\u201d when it was already in the oldest scan kept). Next to <b>Changed:</b>, pick <b>Added or back</b> to list what today\u2019s scan found; or sort by <b>newest added first</b>.',
+    where: ['<b>Audits</b> \u2192 an audit \u2192 <b>Audit items</b>: under each status; the filters beside the search box.'],
+  },
+  {
     id: '2026-12-01-cut-not-unfinished', date: '2026-12-01', audience: 'all', tag: 'Checks',
     title: 'Text the audit shortened is no longer reported as unfinished',
     what: 'On long pages (blogs above all) the AI reads only the first part of the copy. That part used to be cut at a fixed length, sometimes mid-word, and the cut was then reported as a critical \u201cnote left in the text\u201d (\u201cWhen it comes to DIY detai\u201d). The AI now reads whole paragraphs, is told where the audit cut, and every \u201cunfinished\u201d answer is checked against the page\u2019s own paragraph before it becomes an item. A sentence that really stops on the page is an <b>Unfinished sentence</b> warning; real notes and placeholders (\u201cTBD\u201d, \u201cinsert image here\u201d) are still critical. Earlier false notes close as the app\u2019s mistake on the next scan.',
