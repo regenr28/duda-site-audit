@@ -983,7 +983,8 @@
     try {
       const rt = route();
       const sum = rt.name === 'site' ? (state.current && state.current.id === rt.id ? state.current : state.sites.find((x) => x.id === rt.id)) : null;
-      const where = rt.name === 'site' ? { siteKey: rt.id, name: (sum && (sum.businessName || sum.siteId)) || '', item: rt.item || null, tab: rt.tab } : null;
+      // Where this person is, for Team status: never a private audit (nobody else may know it exists).
+      const where = rt.name === 'site' && !(sum && sum.priv) ? { siteKey: rt.id, name: (sum && (sum.businessName || sum.siteId)) || '', item: rt.item || null, tab: rt.tab } : null;
       pulseCount++;
       const rt2 = !!(state.config && state.config.realtime);
       const notifs = !rt2 || wantNotifs || pulseCount % 3 === 1 || !!$('.notif-panel');
@@ -2962,8 +2963,65 @@
    * A website's profile. ONE layout, whichever way you arrive: from an audit (its Profile tab) or
    * from Live DR Sites (Profile), audited or not. `s` is the audit record when there is one.
    */
+  /**
+   * An outside website's profile: its business details, as detected from the website (footer first,
+   * then its schema) or as a person checked them. Where the footer and the schema disagree, both are
+   * shown with a button to use either. Saving keeps the details as they are on every later scan.
+   */
+  function renderOutsideProfile(body, s) {
+    const B = s.biz || {}; const D = s.bizDetected || {}; const from = D.from || {};
+    const FROM = { footer: 'from the footer', schema: 'from the schema', page: 'from the page' };
+    const src = (k) => (!B.confirmedAt && from[k] ? `<span class="faint small"> · ${esc(FROM[from[k]] || '')}</span>` : '');
+    const a = B.address || {};
+    const socialsTxt = Object.values(B.socials || {}).flat().join('\n');
+    const fmtA = (x) => (x ? [x.street, [x.city, [x.region, x.zip].filter(Boolean).join(' ')].filter(Boolean).join(', ')].filter(Boolean).join(', ') : '');
+    const FIELD = { name: 'Business name', phones: 'Phone', emails: 'Email', address: 'Address' };
+    const conflicts = D.conflicts || [];
+    const srcCol = (x) => (x ? `<div>${esc(x.name || '—')}</div><div>${(x.phones || []).map((p) => esc(A.fmtPhone(p))).join(', ') || '—'}</div><div>${esc((x.emails || []).join(', ')) || '—'}</div><div>${esc(fmtA(x.address)) || '—'}</div><div class="faint">${Object.keys(x.socials || {}).map(esc).join(', ') || '—'}</div>` : '<div class="faint">Nothing found</div>');
+    body.innerHTML = `<section class="pf-an out-prof">
+      <div class="an-head"><h2>🏢 Business details</h2></div>
+      <p class="small muted" style="margin-top:0">This website is not in our Duda account, so there is no Business Info to compare with. These details are what every page is checked against. ${B.confirmedAt ? `<b>Checked by ${esc(B.confirmedByName || nameOf(B.confirmedBy))}</b> · ${esc(fmtFull(B.confirmedAt))}: kept as they are on every scan.` : D.at ? `<b>Detected from the website</b> · ${esc(fmtFull(D.at))}: the footer first, then its Google business data (schema), then the rest of the page. Check them, edit or add, and save.` : 'They are detected from the website on its first scan.'}</p>
+      ${conflicts.length ? `<div class="note bad out-conf"><b>The footer and the schema disagree</b> (the footer's is used until you pick):${conflicts.map((c, k) => `<div class="oc-row"><b>${esc(FIELD[c.field] || c.field.replace(/^social:/, '') + ' account')}</b> · footer: <span class="mono">${esc(c.footer)}</span> · schema: <span class="mono">${esc(c.schema)}</span> ${['phones', 'emails', 'name', 'address'].includes(c.field) ? `<button class="btn sm" data-oc-use="${k}" type="button">Use the schema's</button>` : ''}</div>`).join('')}</div>` : ''}
+      <div class="out-form">
+        <label class="field"><span>Business name${src('name')}</span><input type="text" id="obName" value="${esc(B.name || '')}" placeholder="As the business calls itself"></label>
+        <label class="field"><span>Phone numbers <span class="faint small">· one per line</span>${src('phones')}</span><textarea id="obPhones" rows="2">${esc((B.phones || []).map((p) => A.fmtPhone(p)).join('\n'))}</textarea></label>
+        <label class="field"><span>Email addresses <span class="faint small">· one per line</span>${src('emails')}</span><textarea id="obEmails" rows="2">${esc((B.emails || []).join('\n'))}</textarea></label>
+        <div class="field"><span>Address${src('address')}</span>
+          <div class="out-addr"><input type="text" id="obStreet" placeholder="Street" value="${esc(a.street || '')}" aria-label="Street"><input type="text" id="obCity" placeholder="City" value="${esc(a.city || '')}" aria-label="City"><input type="text" id="obRegion" placeholder="State" value="${esc(a.region || '')}" maxlength="20" aria-label="State"><input type="text" id="obZip" placeholder="ZIP" value="${esc(a.zip || '')}" maxlength="12" aria-label="ZIP"></div></div>
+        <label class="field"><span>Social accounts <span class="faint small">· one address per line</span>${src('socials')}</span><textarea id="obSocials" rows="3">${esc(socialsTxt)}</textarea></label>
+        <div class="out-acts"><button class="btn" id="obSave" type="button">Save details</button> <button class="btn primary" id="obSaveScan" type="button" ${state.scanning[s.id] ? 'disabled' : ''}>Save and rescan</button></div>
+      </div>
+      ${D.sources ? `<details class="out-src"><summary class="small">Where the details came from${D.pages && D.pages.length ? ` (${D.pages.map(esc).join(', ')})` : ''}</summary>
+        <div class="out-src-grid small"><div><b>Footer</b>${srcCol(D.sources.footer)}</div><div><b>Schema</b>${srcCol(D.sources.schema)}</div><div><b>Rest of the page</b>${srcCol(D.sources.page)}</div></div></details>` : ''}
+    </section>`;
+    const lines = (id) => ($('#' + id).value || '').split(/\n+/).map((x) => x.trim()).filter(Boolean);
+    const read = () => {
+      const socials = {};
+      lines('obSocials').forEach((u) => { const url = /^https?:\/\//i.test(u) ? u : 'https://' + u; const net = A.socialNetOf(url) || 'other'; (socials[net] = socials[net] || []).push(url); });
+      return { name: $('#obName').value.trim(), phones: lines('obPhones'), emails: lines('obEmails'), address: { street: $('#obStreet').value.trim(), city: $('#obCity').value.trim(), region: $('#obRegion').value.trim(), zip: $('#obZip').value.trim() }, socials };
+    };
+    $$('[data-oc-use]', body).forEach((btn) => (btn.onclick = () => {
+      const c = conflicts[Number(btn.dataset.ocUse)]; if (!c) return;
+      if (c.field === 'name') $('#obName').value = c.schema;
+      if (c.field === 'phones') $('#obPhones').value = c.schema.split(/,\s*/).join('\n');
+      if (c.field === 'emails') $('#obEmails').value = c.schema.split(/,\s*/).join('\n');
+      if (c.field === 'address') { const sc = (D.sources && D.sources.schema && D.sources.schema.address) || {}; $('#obStreet').value = sc.street || ''; $('#obCity').value = sc.city || ''; $('#obRegion').value = sc.region || ''; $('#obZip').value = sc.zip || ''; }
+      toast('Filled in from the schema: save to keep it');
+    }));
+    const save = async (rescan) => {
+      try {
+        const r = await store({ op: 'bizSave', id: s.id, biz: read() });
+        state.current.biz = r.biz; if (r.summary) { upsertSummary(r.summary); state.current.businessName = r.summary.businessName; }
+        toast(rescan ? 'Details saved: rescanning against them' : 'Details saved: the next scan checks against them');
+        if (rescan) requestScan([s.id]);
+        renderSite();
+      } catch (e) { toast(e.message); }
+    };
+    $('#obSave').onclick = () => save(false); $('#obSaveScan').onclick = () => save(true);
+  }
   function renderProfileTab(body, s, extra) {
     extra = extra || {};
+    if (s.outside) return renderOutsideProfile(body, s);
     body.innerHTML = '<div id="pfMain"></div>' + profPanes();
     renderSiteProfile($('#pfMain'), { s, siteId: s.siteId, cnt: extra.cnt, generalComments: extra.generalComments, tab: extra.sub, base: '#/site/' + encodeURIComponent(s.id) + '/profile',
       ext: profExt(s.siteId, s.businessName || s.siteId, s) });
@@ -7129,11 +7187,26 @@
       return { host: u.hostname, siteId: m ? m[1] : '', link: raw };
     } catch (e) { return { host: '', siteId: '' }; }
   }
+  /**
+   * A pasted line that is a website address rather than a Duda site ID or editor link: one of OUR
+   * websites when the published list knows its domain (then its Duda ID), otherwise a website outside
+   * our Duda account. Returns { duda: siteId } | { outside: domain } | null.
+   */
+  function outsideLine(line) {
+    const raw = String(line || '').trim(); if (!raw || /\s/.test(raw)) return null;
+    let u; try { u = new URL(/^https?:\/\//i.test(raw) ? raw : 'https://' + raw); } catch (e) { return null; }
+    const dom = u.hostname.toLowerCase();
+    if (!/^[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,}$/.test(dom) || /(^|\.)(multiscreensite\.com|responsivesiteeditor\.com|dudaone\.com|duda\.co)$/.test(dom)) return null;
+    const base = dom.replace(/^www\./, '');
+    const ours = ((liveDR.data && liveDR.data.sites) || []).find((x) => String(x.domain || '').toLowerCase().replace(/^www\./, '') === base);
+    return ours ? { duda: ours.id, domain: dom } : { outside: dom };
+  }
   function openAdd(prefill) {
     modal(`<header><h2>Add website(s)</h2><button class="btn ghost" data-close>✕</button></header>
       <div class="body">
-        <label class="field">Site IDs or Duda editor links, one per line
-          <textarea id="addLinks" rows="5" autofocus placeholder="cb89784b&#10;2a458f73&#10;https://8bitcreative.responsivesiteeditor.com/home/site/f981a954/home">${esc(prefill || '')}</textarea></label>
+        <label class="field">Site IDs, Duda editor links, or website addresses, one per line
+          <textarea id="addLinks" rows="5" autofocus placeholder="cb89784b&#10;https://8bitcreative.responsivesiteeditor.com/home/site/f981a954/home&#10;www.some-other-website.com">${esc(prefill || '')}</textarea></label>
+        <p class="small muted" style="margin:-4px 0 8px">A website address that isn't one of our Duda websites (WordPress, another agency's Duda…) is audited from its published pages, against the business details on the website itself (footer first, then its schema). You check and edit those afterwards.</p>
         <label class="field">Assign to<select id="addWho" data-people>${userOptions(state.me.email, 'Unassigned')}</select></label>
         <p class="small muted" style="margin:0">Each site is scanned on Desktop, Tablet and Mobile and compared to its Duda Business Info. Keep this tab open while scans run (${SCAN_CONCURRENCY_SITES} at a time).<br><b>${doneNote()}</b> The person you assign it to is told as well.</p>
       </div>
@@ -7143,12 +7216,16 @@
     const dupHint = document.createElement('div'); dupHint.id = 'addDup'; addBody.insertBefore(dupHint, addBody.children[1]);
     const findExisting = (siteId) => state.sites.find((x) => x.siteId === siteId);
     const showDups = () => {
-      const ids = [...new Set($('#addLinks').value.split(/[\s,;]+/).map((l) => parseLink(l).siteId).filter(Boolean))];
+      const lines0 = $('#addLinks').value.split(/[\s,;]+/).filter(Boolean);
+      const outs = lines0.filter((l) => !parseLink(l).siteId).map(outsideLine).filter(Boolean);
+      const ids = [...new Set(lines0.map((l) => parseLink(l).siteId || ((outsideLine(l) || {}).duda || '')).filter(Boolean))];
       const d = ids.map(findExisting).filter(Boolean);
       // Show which business each new ID is (from the Live DR Sites list), so typos stand out
       const fresh = ids.filter((id) => !findExisting(id));
       const names = fresh.length ? `<div class="small" style="margin-bottom:6px">${fresh.map((id) => { const lx = liveOf(id); return `<div><span class="mono">${esc(id)}</span> · ${lx ? `<b>${esc(lx.name || lx.domain || 'Published site')}</b>${lx.domain && lx.name ? ` <span class="faint">${esc(lx.domain)}</span>` : ''}` : lx === false ? '<span class="faint">not in the published list (unpublished, or check the ID)</span>' : '<span class="faint">new</span>'}</div>`; }).join('')}</div>` : '';
-      dupHint.innerHTML = names + (d.length ? `<div class="note unk">${d.map((x) => `<div><b>Already exists:</b> ${esc(x.businessName || x.siteId)} <span class="faint mono">${esc(x.siteId)}</span> · <a href="#/site/${esc(x.id)}" data-open-existing>Open existing audit</a></div>`).join('')}<div class="small faint">These are skipped. Use <b>Rescan</b> on the existing audit instead.</div></div>` : '');
+      const outN = outs.filter((o) => o.outside);
+      const outHtml = outN.length ? `<div class="small" style="margin-bottom:6px">${outN.map((o) => { const ex = state.sites.find((x) => x.outside && String(x.domain || '').replace(/^www\./, '') === o.outside.replace(/^www\./, '')); return `<div>🌐 <b>${esc(o.outside)}</b> · outside our Duda${ex ? ` · <a href="#/site/${esc(ex.id)}" data-open-existing>already added</a>` : ''}</div>`; }).join('')}</div>` : '';
+      dupHint.innerHTML = outHtml + names + (d.length ? `<div class="note unk">${d.map((x) => `<div><b>Already exists:</b> ${esc(x.businessName || x.siteId)} <span class="faint mono">${esc(x.siteId)}</span> · <a href="#/site/${esc(x.id)}" data-open-existing>Open existing audit</a></div>`).join('')}<div class="small faint">These are skipped. Use <b>Rescan</b> on the existing audit instead.</div></div>` : '');
       $$('[data-open-existing]', dupHint).forEach((a) => (a.onclick = () => closeModal()));
     };
     $('#addLinks').addEventListener('input', showDups);
@@ -7161,8 +7238,19 @@
       $('#addGo').disabled = true;
       let added = 0, bad = 0; const dups = []; const seen = new Set(); const newIds = [];
       for (const link of lines) {
-        const p = parseLink(link);
-        if (!p.siteId) { bad++; continue; }
+        let p = parseLink(link);
+        if (!p.siteId) {
+          const o = outsideLine(link);
+          if (o && o.duda) p = parseLink(o.duda); // one of ours, pasted by its address
+          else if (o && o.outside) {
+            const ex = state.sites.find((x) => x.outside && String(x.domain || '').replace(/^www\./, '') === o.outside.replace(/^www\./, ''));
+            if (ex) { dups.push(ex); continue; }
+            try { const sum = await store({ op: 'createOutside', url: link, assignee: $('#addWho').value }); upsertSummary(sum); newIds.push(sum.id); added++; if (sum.priv) toast(`${o.outside}: private, only you see this audit`); }
+            catch (e) { if (e.status === 409) { await loadSites().catch(() => {}); dups.push(state.sites.find((x) => x.id === (e.data && e.data.id)) || { id: e.data && e.data.id, siteId: o.outside }); } else { bad++; toast(e.message); } }
+            continue;
+          }
+          else { bad++; continue; }
+        }
         if (seen.has(p.siteId)) continue; seen.add(p.siteId);
         const ex = findExisting(p.siteId);
         if (ex) { dups.push(ex); continue; }
@@ -7592,14 +7680,24 @@
     const log = [];
     try {
       let meta = null;
-      try { meta = await sApi('/api/site?editor=' + encodeURIComponent(site.editorUrl)); } catch (e) { log.push('Duda API call failed: ' + e.message); }
+      if (site.outside) {
+        // Outside our Duda account: the pages from its sitemap, the business details from the website itself.
+        state.scanning[id] = { done: 0, total: 0, message: 'Reading the business details off the website…' }; renderProgress(id);
+        const det = await outsideDetect(site, sApi, log);
+        if (det && det.biz) site.biz = det.biz;
+        state.scanning[id] = { done: 0, total: 0, message: 'Reading the sitemap…' }; renderProgress(id);
+        const paths = await outsidePages(site, sApi, log);
+        meta = Object.assign(A.outsideApi(site.biz, site.domain), { host: site.domain, pages: paths.map((p) => ({ path: p })), errors: [] });
+      } else {
+        try { meta = await sApi('/api/site?editor=' + encodeURIComponent(site.editorUrl)); } catch (e) { log.push('Duda API call failed: ' + e.message); }
+      }
       const host = (meta && meta.host) || site.host;
       // Websites added by ID before the agency's editor address was known were saved under Duda's address: tidy that up
       const fixHost = site.host === DUDA_HOST && editorHost() ? editorHost() : '';
       if (meta) (meta.errors || []).forEach((x) => log.push(x));
       // The client's own brief, when this website belongs to a project that has one. It goes ahead
       // of Duda's Business Info: during a build, Duda often still carries the template's details.
-      const brief = await briefFor(site.siteId);
+      const brief = site.outside ? null : await briefFor(site.siteId);
       let truth = meta || brief ? A.buildTruth({ site: (meta || {}).site, content: (meta || {}).content }, null, brief) : null;
       if (truth && truth.source === 'none') truth = null;
       if (brief) log.push('Business details taken from the client brief on the project');
@@ -7630,7 +7728,8 @@
       if (only && !plan) log.push(`Scanned ${only.length} chosen page${only.length === 1 ? '' : 's'} only: ${only.slice(0, 8).join(', ')}${only.length > 8 ? '…' : ''}`);
       // robots.txt, sitemap.xml and llms.txt live on the published website: read there, when it is published.
       let pub = null;
-      try { pub = await sApi('/api/site?light=1&editor=' + encodeURIComponent(site.editorUrl)); pubInfo[id] = { at: Date.now(), d: pub }; } catch (e) { /* not known: the files are skipped */ }
+      if (site.outside) pub = { domain: site.domain, publishStatus: 'PUBLISHED' };
+      else try { pub = await sApi('/api/site?light=1&editor=' + encodeURIComponent(site.editorUrl)); pubInfo[id] = { at: Date.now(), d: pub }; } catch (e) { /* not known: the files are skipped */ }
       const pubDom = pub && pub.domain && /PUBLISHED/i.test(pub.publishStatus || '') && !/NOT_PUBLISHED|UNPUBLISHED/i.test(pub.publishStatus || '') ? pub.domain : '';
       const wantFiles = !plan || plan.codes.some((c) => /^(ROBOTS_|SITEMAP_|LLMS_|EMAIL_AUTOMATION)/.test(c));
       const res = await A.runScan({
@@ -7642,9 +7741,9 @@
         ...(pubDom ? { liveStatus: (path) => sApi('/api/fetch?' + new URLSearchParams({ live: '1', domain: pubDom, site: site.siteId, path, device: 'desktop' })).then((r) => r.status || 0) } : {}),
         ...(pubDom && wantFiles ? { fileDomain: pubDom, fetchFile: (path) => sApi('/api/fetch?' + new URLSearchParams({ live: '1', domain: pubDom, site: site.siteId, path, device: 'desktop' })).then((r) => ({ status: r.status, text: r.html || '' })) }
           : { fileNote: pubDom ? '' : 'robots.txt, sitemap.xml and llms.txt are checked once the website is published.' }),
-        siteId: site.siteId, allow: site.allow || [], host, truth: scanTruth, pagesMeta, seedPaths: only || Object.keys(pagesMeta), ...(only ? { maxPages: only.length + (only.includes('/') ? 0 : 1) } : {}), concurrency: 4,
+        siteId: site.siteId, allow: site.allow || [], host, outside: !!site.outside, truth: scanTruth, pagesMeta, seedPaths: only || Object.keys(pagesMeta), ...(only ? { maxPages: only.length + (only.includes('/') ? 0 : 1) } : {}), concurrency: 4,
         fetchPage: async (path, device) => {
-          const q = new URLSearchParams({ host, site: site.siteId, path, device });
+          const q = pageQuery(site, path, device, host);
           for (let attempt = 0; attempt < 3; attempt++) {
             try { const r = await sApi('/api/fetch?' + q); if (r.status || attempt === 2) return r; } catch (e) { if (attempt === 2) return { status: 0, html: '', error: e.message }; }
             await new Promise((ok) => setTimeout(ok, 800 * (attempt + 1)));
@@ -7670,7 +7769,7 @@
       const ctr = !plan || plan.contrast || (plan.photos && state.ai && state.ai.enabled) ? await contrastCheck(res, id, log) : { notChecked: [{ prefix: 'PHOTO_', pages: '*' }], summary: { skipped: true } };
       // Text that is in the page code but hidden by the page's own styles: kept, as information.
       state.scanning[id] = Object.assign({}, state.scanning[id], { message: 'Checking which text visitors actually see…' }); renderProgress(id);
-      await markHiddenText(res, async (path, device) => sApi('/api/fetch?' + new URLSearchParams({ host, site: site.siteId, path, device })), log, host).catch((e) => log.push('Visibility check: ' + e.message));
+      await markHiddenText(res, async (path, device) => sApi('/api/fetch?' + pageQuery(site, path, device, host)), log, host).catch((e) => log.push('Visibility check: ' + e.message));
       await buttonSeenCheck(res, id, log).catch((e) => log.push('"Button" label check: ' + e.message));
       let aiSummary = null;
       if (aiAlt || aiText) {
@@ -7695,9 +7794,9 @@
       const lastDone = (site.scan && site.scan.finishedAt) || '';
       Object.values(state.fixedChecks || {}).forEach((x) => { if (x && x.code && lastDone && x.at > lastDone && !corrected.includes(x.code)) corrected.push(x.code); });
       if (plan) res.findings = res.findings.filter((f) => A.codeIn(plan.codes, f.code));
-      if (!meta) ctr.notChecked = [].concat(ctr.notChecked || [], [{ prefix: 'REDIRECT_', pages: '*' }]);
+      if (!meta || site.outside) ctr.notChecked = [].concat(ctr.notChecked || [], [{ prefix: 'REDIRECT_', pages: '*' }]);
       const sum = await store({ op: 'saveScan', id, corrected, notChecked: [].concat(ctr.notChecked || [], (aiMore && aiMore.notChecked) || []), retiredPages: (res.retired || []).slice(0, 300), ...(only ? { partial: only } : {}), ...(plan ? { codes: plan.codes } : {}), bulk: !!((state.scanning[id] && state.scanning[id].bulk) || opts0.bulk), result: {
-        host: fixHost || host, ...(fixHost ? { editorUrl: `https://${fixHost}/home/site/${site.siteId}/home` } : {}), businessName: (truth || res.truth).businessName || site.businessName, truth: truth || res.truth, profiles, ...(res.files ? { files: res.files } : {}), ...(res.schemaBiz ? { schemaBiz: res.schemaBiz } : {}), findings: res.findings, pages: res.pages, fonts: res.fonts || null, photos: res.photos || null,
+        host: fixHost || host, ...(fixHost ? { editorUrl: `https://${fixHost}/home/site/${site.siteId}/home` } : {}), businessName: (truth || res.truth).businessName || site.businessName || site.domain || '', truth: truth || res.truth, profiles, ...(res.files ? { files: res.files } : {}), ...(res.schemaBiz ? { schemaBiz: res.schemaBiz } : {}), findings: res.findings, pages: res.pages, fonts: res.fonts || null, photos: res.photos || null,
         scan: { state: 'complete', cv: plan && plan.keepCv ? ((site.scan && site.scan.cv) || 1) : A.CHECKS_VERSION, startedAt, finishedAt: new Date().toISOString(), durationMs: Date.now() - t0, pages: res.pages.length, externalLinks: res.externalLinks, images: res.images, counts: res.counts, log, by: state.me.email, ai: aiSummary, contrast: ctr.summary },
       } });
       upsertSummary(sum);
@@ -7713,7 +7812,8 @@
         } catch (e) { /* the scan is saved either way */ }
       }
       // The same pages on the live website, so each item says whether visitors see the problem too.
-      await liveCompare(id, only || null);
+      // (An outside website was read live already.)
+      if (!site.outside) await liveCompare(id, only || null);
       upsertSummary(sum);
       toast(plan && plan.files ? `robots.txt, sitemap.xml and llms.txt read again${sum.upd ? ` · ${sum.upd.closed || 0} closed, ${sum.upd.added || 0} new` : ''}` : plan ? `Check updates applied: ${sum.businessName || site.siteId}${sum.upd ? ` · ${sum.upd.closed || 0} closed, ${sum.upd.added || 0} new` : ''}` : `Scan complete: ${sum.businessName || site.siteId} · ${res.counts.critical} critical`);
     } catch (e) {
@@ -9879,7 +9979,8 @@
     const me = state.me.email; const hr = new Date().getHours();
     const first = String(state.me.name || '').trim().split(/\s+/)[0] || 'there';
     const hello = hr < 12 ? 'Good morning' : hr < 18 ? 'Good afternoon' : 'Good evening';
-    const sites = state.sites || [];
+    // Home's numbers are team numbers: private audits are left out.
+    const sites = (state.sites || []).filter((x) => !x.priv);
     const L = live.data && live.data.sites;
     const late = (proj.list || []).filter((p) => p.due && p.due < today() && p.phase !== 'done');
     const card = (href, n, k, d, tone) => `<a class="hm-card ${tone || ''}" href="${href}"><div class="hc-n">${n}</div><div class="hc-k">${k}</div><div class="hc-d">${d}</div></a>`;
@@ -10142,6 +10243,7 @@
    */
   function dudaState(siteId) {
     const id = String(siteId).toLowerCase();
+    if (/^ext-/.test(id)) return ''; // an outside website was never in our Duda account
     if (!liveDR.data) return '';
     if (liveDR.data.sites.some((y) => String(y.id).toLowerCase() === id)) return 'live';
     if (!liveDR.un) return '';                       // the draft list hasn't been read yet — say nothing
@@ -10475,16 +10577,18 @@
       (!f.clar || ((s.counts || {}).clarification || 0) > 0) &&
       (!f.by || (f.by === 'auto' ? !!s.auto : !s.auto)))
       .filter(avf.fn).sort(vsortFn('audits', state.asort || AV.sort || 'added'));
-    const tot = { crit: 0, clar: 0, complete: 0, scanned: 0, oldChecks: 0, repub: SITES.filter((s) => repubSince(s)).length };
-    tot.mustDone = SITES.filter((s) => mustState(s) === 'done').length; tot.critSites = SITES.filter((s) => ((s.counts || {}).critical || 0) > 0).length;
-    SITES.forEach((s) => { const c = s.counts || {}; tot.crit += c.critical || 0; tot.clar += c.clarification || 0; if (s.status === 'Complete') tot.complete++; if (s.scan && s.scan.state === 'complete') tot.scanned++; if (newChecksFor(s).length) tot.oldChecks++; });
+    // The numbers at the top count team audits only: a private audit is in the list, never in a number.
+    const COUNTED = SITES.filter((s) => !s.priv);
+    const tot = { crit: 0, clar: 0, complete: 0, scanned: 0, oldChecks: 0, repub: COUNTED.filter((s) => repubSince(s)).length };
+    tot.mustDone = COUNTED.filter((s) => mustState(s) === 'done').length; tot.critSites = COUNTED.filter((s) => ((s.counts || {}).critical || 0) > 0).length;
+    COUNTED.forEach((s) => { const c = s.counts || {}; tot.crit += c.critical || 0; tot.clar += c.clarification || 0; if (s.status === 'Complete') tot.complete++; if (s.scan && s.scan.state === 'complete') tot.scanned++; if (newChecksFor(s).length) tot.oldChecks++; });
     $('#view').innerHTML = staleBanner() + `
       <div class="page-head"><div><h1>Audits</h1><div class="muted">${state.sitesScoped
         ? 'The websites you have worked on. One stays here after it moves on to somebody else, so you can always find what you did.'
         : `Audit Duda sites against their Business Info on every device. ${can('live.view') ? '<a href="#/live">Browse Live DR Sites</a> to add more, or see' : 'See'} what was <a href="#/removed">removed from Audits</a>.`}${onBoard ? `<div class="small" style="margin-top:4px">🐆 ${onBoard} website${onBoard === 1 ? ' is' : 's are'} on the <a href="#/tasks">Jaguars board</a> and not listed here until complete.</div>` : ''}</div></div></div>
       ${scanBarHtml()}
       <div class="stats">
-        <div class="panel stat"><div class="n">${SITES.length}</div><div class="l">Audits</div></div>
+        <div class="panel stat"><div class="n">${COUNTED.length}</div><div class="l">Audits${SITES.length > COUNTED.length ? ` <span class="faint" title="Your private audits are not counted">+ ${SITES.length - COUNTED.length} private</span>` : ""}</div></div>
         <div class="panel stat"><div class="n">${tot.scanned}</div><div class="l">Scan complete</div></div>
         <button class="panel stat ${f.must === 'crit' ? 'on' : ''}" id="statCrit" ${tot.crit ? '' : 'disabled'} title="Show only the websites that still have a critical item open (${tot.critSites})"><div class="n" style="color:var(--crit)">${tot.crit}</div><div class="l">Open critical issues</div></button>
         <button class="panel stat ${f.must === 'done' ? 'on' : ''}" id="statMust" ${tot.mustDone ? '' : 'disabled'} title="Scanned websites whose audit items are all closed — only design polish (fonts, duplicate photos) can be left"><div class="n" style="color:var(--ok)">${tot.mustDone}</div><div class="l">Must-fix done</div></button>
@@ -10512,7 +10616,7 @@
           <tbody>${list.map((s) => {
             const c = s.counts || {};
             return `<tr class="row-link" data-open="${esc(s.id)}">
-              <td><div class="site-name">${esc(s.businessName || 'Not scanned yet')}${s.auto ? ' <span class="badge ln-auto-chip" title="Audited by itself after each publish (SEO websites, Settings \u2192 Auto audits)">🤖 Auto audited</span>' : ''}${mineOnBoard(s) ? ' <a class="badge subtle" href="#/tasks" title="You hold this website on the Jaguars board">🐆 Yours on Tasks</a>' : ''}${(s.watch || []).some((w) => w.e === state.me.email && w.h === 'peek') ? ' <span class="badge subtle" title="You peeked at it from Tasks: read-only">👁 Watching</span>' : ''}</div><div class="small muted mono">${esc(s.siteId)} · ${esc(s.host)}</div>
+              <td><div class="site-name">${esc(s.businessName || (s.outside ? s.domain : '') || 'Not scanned yet')}${outsideBadges(s)}${s.auto ? ' <span class="badge ln-auto-chip" title="Audited by itself after each publish (SEO websites, Settings \u2192 Auto audits)">🤖 Auto audited</span>' : ''}${mineOnBoard(s) ? ' <a class="badge subtle" href="#/tasks" title="You hold this website on the Jaguars board">🐆 Yours on Tasks</a>' : ''}${(s.watch || []).some((w) => w.e === state.me.email && w.h === 'peek') ? ' <span class="badge subtle" title="You peeked at it from Tasks: read-only">👁 Watching</span>' : ''}</div><div class="small muted mono">${s.outside ? esc(s.domain || s.host) : `${esc(s.siteId)} · ${esc(s.host)}`}</div>
                 ${(() => {
                   const st = dudaState(s.siteId);
                   if (st === 'draft') return `<div><span class="badge subtle" title="This website is in Duda but hasn't been published yet — normal for an audit done before launch. Live site checks need it published first.">Not published yet</span></div>`;
@@ -10523,7 +10627,7 @@
                 ${(s.counts || {}).clarification ? `<div><span class="badge fs-clarification" title="Someone asked a question and is waiting for an answer">❓ ${s.counts.clarification} waiting on an answer</span></div>` : ''}
                 ${autoLine(s)}
                 <div class="small faint">Added by ${esc(s.addedByName || nameOf(s.addedBy, '—'))}${s.createdAt ? ' · ' + esc(fmtDate(s.createdAt)) : ''}</div></td>
-              <td data-stop>${can('site.manage') ? `<span class="member-select">${avatar(s.assignee)}<select data-assign="${esc(s.id)}" data-people>${userOptions(s.assignee)}</select></span>` : `<span class="member-select ro-who">${s.assignee ? avatar(s.assignee, 22) + esc(nameOf(s.assignee)) : '<span class="faint">Unassigned</span>'}</span>`}</td>
+              <td data-stop>${can('site.manage') && !s.priv ? `<span class="member-select">${avatar(s.assignee)}<select data-assign="${esc(s.id)}" data-people>${userOptions(s.assignee)}</select></span>` : `<span class="member-select ro-who">${s.assignee ? avatar(s.assignee, 22) + esc(nameOf(s.assignee)) : '<span class="faint">Unassigned</span>'}</span>`}</td>
               <td data-stop>${can('site.manage') ? `<select class="pill st-${slug(s.status)}" data-status="${esc(s.id)}">${SITE_STATUSES.map((x) => `<option ${x === s.status ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select>` : `<span class="pill st-${slug(s.status)} ro-pill">${esc(s.status || 'Not started')}</span>`}
                 ${s.completedAt ? `<div class="small faint" title="Marked Complete ${esc(fmtFull(s.completedAt))}">by ${esc(nameOf(s.completedBy, s.completedByName))}${s.scan && s.scan.finishedAt && new Date(s.scan.finishedAt) > new Date(s.completedAt) ? ' · rescanned since' : ''}</div>` : ''}</td>
               <td>${scanBadge(s)}${repubBadge(s)}${fixedCodes(s).size
@@ -10814,6 +10918,8 @@
     return { pv, lv, say, asOf };
   }
   function pvLivePills(s, f) {
+    // An outside website is read on the live website itself: one pill, what the scan found there.
+    if (s && s.outside) return `<div class="pvl-row"><span class="dev pvl pvl-${f.gone ? 'o' : 't'}" title="${f.gone ? 'No longer on the website' : 'Found on the website, as visitors see it'}">${f.gone ? '✓' : '✗'} Live</span></div>`;
     const r = pvLive(s, f); if (!r) return '';
     const tip = (where, st) => where === 'Preview'
       ? (st === 't' ? (f.manual ? 'Reported in the editor (written by hand)' : 'Found in the editor (the preview the scan read)') : st === 'o' ? 'No longer in the editor' : /^(ROBOTS_|SITEMAP_|LLMS_)/.test(f.code) ? 'This file only exists on the published website' : 'Found by the live audit, not by a preview scan')
@@ -11136,19 +11242,20 @@
     $('#view').innerHTML = `
       <div class="site-head">
         <div class="small"><a href="#/">← All audits</a></div>
-        <div class="sh-title"><h1>${esc(s.businessName || s.siteId)}</h1><div id="roomBar">${roomBarHtml()}</div></div>
+        <div class="sh-title"><h1>${esc(s.businessName || s.domain || s.siteId)}${outsideBadges(s)}</h1><div id="roomBar">${roomBarHtml()}</div></div>
         <div class="sh-meta small muted">
-          <span class="mono" title="Duda site ID">${esc(s.siteId)}</span><span id="sitePub">${sitePubHtml(s)}</span>
+          ${s.outside ? '' : `<span class="mono" title="Duda site ID">${esc(s.siteId)}</span>`}<span id="sitePub">${sitePubHtml(s)}</span>
           <span title="${sc.finishedAt ? esc('Last scan ' + fmtFull(sc.finishedAt) + (sc.by || sc.startedBy ? ' by ' + nameOf(sc.by || sc.startedBy) : '')) : 'Not scanned yet'}">🕑 ${sc.finishedAt ? `Scanned ${esc(ago(sc.finishedAt))}${sc.by || sc.startedBy ? ' by ' + esc(nameOf(sc.by || sc.startedBy)) : ''}` : 'Not scanned yet'}${sc.state === 'failed' ? ' <span class="badge scan-failed">last attempt failed</span>' : ''}${live ? (live.queued ? ' <span class="badge scan-queued" title="Being added to the team’s scan line">Queued</span>' : ' <span class="badge scan-scanning">Scanning now</span>') : ''}</span>
           ${backupShort(s)}
           <span title="${esc('Added by ' + (s.addedByName || nameOf(s.addedBy, '—')) + (s.createdAt ? ' · ' + fmtFull(s.createdAt) : ''))}">Added by ${esc(s.addedByName || nameOf(s.addedBy, '—'))}</span>
           ${(s.watchers || []).length ? `<span title="${esc(s.watchers.map((w) => `${w.name || nameOf(w.email)}: ${w.how === 'peek' ? 'peeked (read-only)' : w.how === 'assigned' ? 'assigned an item' : 'mentioned'}`).join('\n'))}">👀 ${s.watchers.length} watching</span>` : ''}
         </div>
+        ${s.outside && !(s.biz && s.biz.confirmedAt) ? `<div class="note unk out-biz-note">🔎 <b>Business details detected from the website itself</b> (footer first, then its schema)${((s.bizDetected || {}).conflicts || []).length ? `, and <b>${s.bizDetected.conflicts.length} disagree${s.bizDetected.conflicts.length === 1 ? 's' : ''}</b>` : ''}. The scan checks every page against them. <a href="#/site/${esc(s.id)}/profile">Check, edit or add to them →</a></div>` : ''}
         ${peekMine(s) ? `<div class="note ro-note">👁 <b>You're watching this website</b> (you peeked at it from Tasks). It is read-only for you; you can still comment. <button class="linkbtn" id="sUnpeek">Stop watching</button></div>` : ''}
         ${s.completedAt ? `<div class="small"><span class="badge scan-complete">✓ Marked Complete</span> by <button type="button" class="whobtn" data-who="${esc(s.completedBy || '')}"><b>${esc(nameOf(s.completedBy, s.completedByName))}</b></button> · ${esc(fmtFull(s.completedAt))}${sc.finishedAt && new Date(sc.finishedAt) > new Date(s.completedAt) ? ` <span class="v-still-t">· rescanned since (${esc(fmtFull(sc.finishedAt))})</span>` : ''}</div>` : ''}
         <div class="sh-bar">
           <div class="sh-who">
-            ${can('site.manage') ? `<span class="member-select" title="Who has this audit">${avatar(s.assignee)}<select id="sAssign" aria-label="Assigned to" data-people>${userOptions(s.assignee)}</select></span>
+            ${can('site.manage') && !s.priv ? `<span class="member-select" title="Who has this audit">${avatar(s.assignee)}<select id="sAssign" aria-label="Assigned to" data-people>${userOptions(s.assignee)}</select></span>
             <select class="pill st-${slug(s.status)}" id="sStatus" aria-label="Status">${SITE_STATUSES.map((x) => `<option ${x === s.status ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select>`
               : `<span class="member-select ro-who" title="Who has this audit">${s.assignee ? avatar(s.assignee, 22) + esc(nameOf(s.assignee)) : '<span class="faint">Unassigned</span>'}</span>
             <span class="pill st-${slug(s.status)} ro-pill" title="${(state.sites.find((x) => x.id === s.id) || {}).board ? 'Set by the Jaguars board' : 'Your role does not change this'}">${esc(s.status || 'Not started')}</span>
@@ -11222,6 +11329,7 @@
     const mi = (o) => `${o.href ? `<a class="am-item" href="${esc(o.href)}"${o.ext ? ' target="_blank" rel="noopener"' : ''} role="menuitem"${o.id ? ` id="${o.id}"` : ''}>` : `<button class="am-item" type="button" role="menuitem"${o.id ? ` id="${o.id}"` : ''}${o.off ? ' disabled' : ''}>`}<span class="mi-ic">${o.ic}</span><span class="mi-t"><b>${esc(o.label)}${o.ext ? ' ↗' : ''}</b>${o.desc ? `<small>${esc(o.desc)}</small>` : ''}</span>${o.href ? '</a>' : '</button>'}`;
     $('#sOpen').onclick = (e) => {
       const dom = liveDomain(s);
+      if (s.outside) return popMenu(e.currentTarget, [mi({ ic: '🌐', label: 'Website', desc: s.domain, href: s.url || `https://${s.domain}/`, ext: true })]);
       popMenu(e.currentTarget, [
         mi({ ic: '✏️', label: 'Editor', desc: 'Make changes in Duda', href: editorUrl(s, '/'), ext: true }),
         dom && mi({ ic: '🌐', label: 'Live site', desc: dom, href: `https://${dom}/`, ext: true }),
@@ -11236,9 +11344,9 @@
         mi({ ic: '📋', label: 'Summary', desc: 'Checked, fixed and left: ready to paste in the group chat', id: 'sSum', off: !findings.length }),
         mi({ ic: '⬇️', label: 'Export CSV', desc: 'Every audit item as a spreadsheet', id: 'sCsv', off: !findings.length }),
         can('site.scan') && mi({ ic: '🎯', label: 'Scan chosen pages', desc: 'The full audit on just the pages you pick', id: 'sPages', off: !(s.pages || []).length }),
-        can('site.scan') && s.siteId && mi({ ic: '💾', label: 'Back up now', desc: 'A restore point in Duda (Site History)', id: 'sBackup' }),
+        can('site.scan') && s.siteId && !s.outside && mi({ ic: '💾', label: 'Back up now', desc: 'A restore point in Duda (Site History)', id: 'sBackup' }),
         mi({ ic: '🚫', label: 'Audit exceptions', desc: nEx ? `${nEx} item${nEx === 1 ? '' : 's'} Exempt on this audit` : 'What is not checked here, and why', href: `#/site/${s.id}/exceptions`, id: 'sExempt' }),
-        can('jags.lead') && (onBoard ? mi({ ic: '🐆', label: 'On the Jaguars board', desc: 'Open Tasks', href: '#/tasks' }) : mi({ ic: '🐆', label: 'Send to Jaguars', desc: 'Into their queue, or straight to one of them', id: 'sJag' })),
+        can('jags.lead') && !s.priv && (onBoard ? mi({ ic: '🐆', label: 'On the Jaguars board', desc: 'Open Tasks', href: '#/tasks' }) : mi({ ic: '🐆', label: 'Send to Jaguars', desc: 'Into their queue, or straight to one of them', id: 'sJag' })),
       ], (m) => {
         const on = (id, fn) => { const b = $('#' + id, m); if (b && b.tagName === 'BUTTON') b.onclick = () => { closePop(); fn(); }; };
         on('sSum', () => openSummary(s)); on('sCsv', () => exportCsv(s)); on('sPages', () => openScanPages(s)); on('sBackup', backupNow); on('sJag', sendToJags);
@@ -11276,7 +11384,7 @@
     const { sApi, sPost } = siteApi(s.id);
       // Page SEO settings (noindex etc.) come from Duda, like a normal scan
       const pagesMeta = {};
-      try { const meta = await sApi('/api/site?editor=' + encodeURIComponent(s.editorUrl)); (meta.pages || []).forEach((p) => { pagesMeta[A.normalizePath(p.path)] = p; }); } catch (e) { log.push('Duda pages list unavailable: ' + e.message); }
+      if (!s.outside) try { const meta = await sApi('/api/site?editor=' + encodeURIComponent(s.editorUrl)); (meta.pages || []).forEach((p) => { pagesMeta[A.normalizePath(p.path)] = p; }); } catch (e) { log.push('Duda pages list unavailable: ' + e.message); }
       // What each live page says, as text (title, description, body, alt texts, phone and email links), so an
       // item the live read did not raise the same way (an AI item, a check that runs only in a full scan)
       // can still be found by its words.
@@ -11292,7 +11400,7 @@
         } catch (e) { /* the item is then judged as before */ }
       };
       const res = await A.runScan({
-        siteId: s.siteId, host: info.domain, truth: A.truthWithout(s.truth, s.allow), allow: s.allow || [], pagesMeta, seedPaths: paths || (s.pages || []).filter((p) => !p.notFound).map((p) => p.path), concurrency: 4, maxPages: paths ? paths.length + (paths.includes('/') ? 0 : 1) : Math.max(10, (s.pages || []).length + 5),
+        siteId: s.siteId, host: info.domain, outside: !!s.outside, truth: A.truthWithout(s.truth, s.allow), allow: s.allow || [], pagesMeta, seedPaths: paths || (s.pages || []).filter((p) => !p.notFound).map((p) => p.path), concurrency: 4, maxPages: paths ? paths.length + (paths.includes('/') ? 0 : 1) : Math.max(10, (s.pages || []).length + 5),
         fetchPage: async (path, device) => {
           const q = new URLSearchParams({ live: '1', domain: info.domain, site: s.siteId, path, device });
           for (let attempt = 0; attempt < 3; attempt++) {
@@ -11363,7 +11471,7 @@
     if (window.DemoMode && window.DemoMode.on()) return;
     const { sApi } = siteApi(id);
     let s, info;
-    try { s = await api('/api/store?op=site&id=' + encodeURIComponent(id)); info = await sApi('/api/site?light=1&editor=' + encodeURIComponent(s.editorUrl)); } catch (e) { return 'error'; }
+    try { s = await api('/api/store?op=site&id=' + encodeURIComponent(id)); info = s.outside ? { domain: s.domain, publishStatus: 'PUBLISHED' } : await sApi('/api/site?light=1&editor=' + encodeURIComponent(s.editorUrl)); } catch (e) { return 'error'; }
     pubInfo[id] = { at: Date.now(), d: info };
     if (!info.domain || !/PUBLISHED/i.test(info.publishStatus || '') || /NOT_PUBLISHED|UNPUBLISHED/i.test(info.publishStatus || '')) return 'unpublished';
     const log = [];
@@ -11383,7 +11491,7 @@
     if (state.verifying) return toast('A live check is already running');
     if (!(s.findings || []).some((f) => f.status === 'done')) return toast('No items are marked Done yet. Fix items, mark them Done, publish in Duda, then verify.');
     let info;
-    try { info = await sApi('/api/site?light=1&editor=' + encodeURIComponent(s.editorUrl)); } catch (e) { return toast("Couldn't reach Duda: " + e.message); }
+    try { info = s.outside ? { domain: s.domain, publishStatus: 'PUBLISHED' } : await sApi('/api/site?light=1&editor=' + encodeURIComponent(s.editorUrl)); } catch (e) { return toast("Couldn't reach Duda: " + e.message); }
     pubInfo[s.id] = { at: Date.now(), d: info };
     if (!info.domain || !/PUBLISHED/i.test(info.publishStatus || '') || /NOT_PUBLISHED|UNPUBLISHED/i.test(info.publishStatus || '')) return toast('This site is not published yet, so there is no live site to check.');
     const done = lastDoneAt(s);
@@ -11488,17 +11596,18 @@
       // SEO settings (noindex) come from Duda, as in a normal scan. Without them a noindex item would
       // look fixed only because the setting wasn't read, so those are left unjudged instead.
       const pagesMeta = {}; let metaOk = true;
-      try { const meta = await api('/api/site?editor=' + encodeURIComponent(s.editorUrl)); (meta.pages || []).forEach((p) => { pagesMeta[A.normalizePath(p.path)] = p; }); }
+      if (s.outside) metaOk = true; // an outside website has no page settings of ours to read
+      else try { const meta = await api('/api/site?editor=' + encodeURIComponent(s.editorUrl)); (meta.pages || []).forEach((p) => { pagesMeta[A.normalizePath(p.path)] = p; }); }
       catch (e) { metaOk = false; }
       const host = s.host;
       const needLinks = items.some((f) => /^(LINK_|IMAGE_BROKEN)/.test(f.code));
       const needAI = items.some((f) => /^AI_/.test(f.code) || f.ai);
       const res = await A.runScan({
-        siteId: s.siteId, allow: s.allow || [], host, truth: A.truthWithout(s.truth, s.allow), pagesMeta,
+        siteId: s.siteId, allow: s.allow || [], host, outside: !!s.outside, truth: A.truthWithout(s.truth, s.allow), pagesMeta,
         // Only these pages (plus the home page, which every scan reads first): the page cap stops the crawl there.
         seedPaths: paths, maxPages: paths.length + (paths.includes('/') ? 0 : 1), concurrency: 4,
         fetchPage: async (path, device) => {
-          const q = new URLSearchParams({ host, site: s.siteId, path, device });
+          const q = pageQuery(s, path, device, host);
           for (let attempt = 0; attempt < 3; attempt++) {
             try { const r = await api('/api/fetch?' + q); if (r.status || attempt === 2) return r; } catch (e) { if (attempt === 2) return { status: 0, html: '', error: e.message }; }
             await new Promise((ok) => setTimeout(ok, 800 * (attempt + 1)));
@@ -11517,7 +11626,7 @@
         aiGap = !state.ai || !state.ai.enabled || !!((aiAlt && (aiAlt.paused || (aiAlt.pending || []).length)) || (aiText && (aiText.paused || (aiText.pending || []).length)));
       }
       // Text hidden by the page's stylesheet, as in a scan (a hidden "Button" label is left out there too).
-      await markHiddenText(res, async (path, device) => api('/api/fetch?' + new URLSearchParams({ host, site: s.siteId, path, device })), log, host).catch(() => {});
+      await markHiddenText(res, async (path, device) => api('/api/fetch?' + pageQuery(s, path, device, host)), log, host).catch(() => {});
       const fresh = A.filterAllowed(res.findings, s.allow);
       const failedPages = new Set((res.pages || []).filter((p) => p.error || p.notFound).map((p) => A.normalizePath(p.path)));
       const ids0 = new Set(fresh.map((x) => x.id)); const loose0 = new Set(fresh.map(looseKey));
@@ -11570,6 +11679,8 @@
   // Last publish date from Duda (one small call, remembered for 5 minutes per website)
   const pubInfo = {};
   function loadPubInfo(s, force) {
+    // An outside website is not in our Duda account: it is published at its own address.
+    if (s && s.outside) { pubInfo[s.id] = { at: Date.now(), d: { domain: s.domain, publishStatus: 'PUBLISHED', outside: true } }; return; }
     const c = pubInfo[s.id];
     if (!force && c && (c.loading || Date.now() - c.at < 5 * 60000)) return;
     pubInfo[s.id] = Object.assign({}, c, { loading: true });
@@ -11617,6 +11728,7 @@
   }
   /** The backup, in a few words for the line under the title; the details on hover. */
   function backupShort(s) {
+    if (s.outside) return '';
     const last = (s.backups || [])[0];
     if (!last) return '<span title="One is made automatically before each scan somebody starts">💾 No backup yet</span>';
     return last.ok ? `<span title="${esc(`Backup in Duda: ${last.name} · ${last.byName || nameOf(last.by)} · ${fmtFull(last.at)}`)}">💾 Backed up ${esc(ago(last.at))}</span>`
@@ -11652,7 +11764,75 @@
     m.remove();
   }
   window.addEventListener('hashchange', closePop);
+  // ---------- OUTSIDE WEBSITES (not in our Duda account) ----------
+  /** How one page of a website is read: a Duda website through its editor's preview; an outside website as visitors see it. */
+  function pageQuery(s, path, device, host) {
+    return s && s.outside ? new URLSearchParams({ live: '1', domain: s.domain, site: s.siteId, path, device }) : new URLSearchParams({ host: host || s.host, site: s.siteId, path, device });
+  }
+  /**
+   * An outside website's pages: its sitemap (robots.txt's Sitemap lines, /sitemap.xml, /sitemap_index.xml,
+   * /wp-sitemap.xml), sub-sitemaps followed, same website only. None: the home page, and the scan follows links.
+   */
+  async function outsidePages(s, sApi, log) {
+    const read = async (path) => { try { const r = await sApi('/api/fetch?' + pageQuery(s, path, 'desktop')); return r && r.status < 400 ? r.html || '' : ''; } catch (e) { return ''; } };
+    const own = (u) => { try { const x = new URL(u); return x.hostname.replace(/^www\./, '') === String(s.domain).replace(/^www\./, '') ? x.pathname + (x.search || '') : null; } catch (e) { return null; } };
+    const maps = [];
+    (await read('/robots.txt')).split(/\r?\n/).forEach((l) => { const m = l.match(/^\s*sitemap:\s*(\S+)/i); if (m && own(m[1])) maps.push(own(m[1])); });
+    ['/sitemap.xml', '/sitemap_index.xml', '/wp-sitemap.xml'].forEach((p) => { if (!maps.includes(p)) maps.push(p); });
+    const pages = new Set(); const seen = new Set(); let read$ = 0;
+    while (maps.length && read$ < 12 && pages.size < 300) {
+      const m = maps.shift(); if (seen.has(m)) continue; seen.add(m); read$++;
+      const xml = await read(m); if (!/<(urlset|sitemapindex)\b/i.test(xml)) continue;
+      const doc = new DOMParser().parseFromString(xml, 'application/xml');
+      const isIndex = !!doc.getElementsByTagName('sitemapindex').length;
+      Array.prototype.forEach.call(doc.getElementsByTagName('loc'), (l) => {
+        const path = own(String(l.textContent || '').trim()); if (!path) return;
+        if (isIndex) { if (!seen.has(path)) maps.push(path); } else if (!/\.(xml|pdf|jpe?g|png|gif|webp|svg|zip|docx?)$/i.test(path)) pages.add(A.normalizePath(path.split('?')[0]));
+      });
+      if (pages.size && !isIndex && maps.every((x) => seen.has(x) || /sitemap(_index)?\.xml$|wp-sitemap\.xml$/.test(x))) break;
+    }
+    const list = [...pages];
+    log.push(list.length ? `Outside website: ${list.length} page${list.length === 1 ? '' : 's'} from its sitemap` : 'Outside website: no sitemap found, so the scan starts at the home page and follows its links');
+    return list.length ? list : ['/'];
+  }
+  /**
+   * An outside website's business details, read off the website itself: the home page and its contact
+   * page (footer first, then the schema), merged; saved on the audit. Until a person confirms them,
+   * the detected details are the ones the scan checks against.
+   */
+  async function outsideDetect(s, sApi, log) {
+    const dets = []; const pages = [];
+    const one = async (path) => {
+      try {
+        const r = await sApi('/api/fetch?' + pageQuery(s, path, 'desktop'));
+        if (!r || !r.html || r.status >= 400) return null;
+        const doc = new DOMParser().parseFromString(r.html, 'text/html');
+        dets.push(A.detectBusiness(doc, r.finalUrl || r.url || `https://${s.domain}${path}`)); pages.push(path);
+        return doc;
+      } catch (e) { return null; }
+    };
+    const home = await one('/');
+    // The contact page as well (from the home page's own links), for what the footer does not say.
+    if (home) {
+      const c = Array.prototype.map.call(home.querySelectorAll('a[href]'), (a) => { try { const u = new URL(a.getAttribute('href'), `https://${s.domain}/`); return u.hostname.replace(/^www\./, '') === String(s.domain).replace(/^www\./, '') && /contact/i.test(u.pathname + ' ' + a.textContent) ? A.normalizePath(u.pathname) : ''; } catch (e) { return ''; } }).filter((x) => x && x !== '/')[0];
+      // Its footer is the home page's footer again: only what the rest of the contact page says counts.
+      if (c) { const before = dets.length; await one(c); if (dets[before]) dets[before].footer = null; }
+    }
+    if (!dets.length) { log.push('Outside website: the home page could not be read, so no business details were detected'); return null; }
+    const merged = A.mergeDetected(dets);
+    const r = await store({ op: 'bizSave', id: s.id, detected: { merged, footer: dets[0].footer, schema: dets.map((d) => d.schema).find(Boolean) || null, page: dets[0].page, pages } });
+    const conf = merged.conflicts.length ? ` · ${merged.conflicts.length} disagreement${merged.conflicts.length === 1 ? '' : 's'} between the footer and the schema` : '';
+    log.push(`Business details detected (footer first, then schema)${r.biz && r.biz.confirmedAt ? '; the details checked by ' + (r.biz.confirmedByName || 'a person') + ' are kept' : ''}${conf}`);
+    return r;
+  }
+  /** The badges an outside website carries wherever it is listed: outside our Duda, and private (only its owner sees it). */
+  function outsideBadges(s) {
+    if (!s || !s.outside) return '';
+    return ` <span class="badge subtle out-chip" title="Not in our Duda account: audited from its published pages, against the business details on the website itself">🌐 Outside our Duda</span>`
+      + (s.priv ? ` <span class="badge priv-chip" title="Only you see this audit. It is left out of every team list and every number.">🔒 Private</span>` : '');
+  }
   function sitePubHtml(s) {
+    if (s.outside) return `<a href="${esc(s.url || 'https://' + s.domain + '/')}" target="_blank" rel="noopener" title="The website, as visitors see it">🌐 ${esc(s.domain)} ↗</a>`;
     const pd = (pubInfo[s.id] || {}).d;
     const lx = liveOf(s.siteId);
     const at = (pd && pd.publishedAt) || (lx && lx.published) || '';
@@ -11669,6 +11849,7 @@
   }
   /** The published website's address (no trailing slash), or '' when it is not published. */
   function liveDomain(s) {
+    if (s && s.outside) return s.domain || '';
     const pd = (pubInfo[s.id] || {}).d;
     const lx = liveOf(s.siteId);
     const dom = (pd && pd.domain) || (lx && lx.domain) || '';
@@ -11713,6 +11894,7 @@
     const pubLine = pi.loading && !pd ? '<span class="faint">Checking when it was last published…</span>'
       : pi.err ? '<span class="faint">Couldn’t get the publish date from Duda.</span>'
       : notLive ? '<b>Not published yet</b> — nothing live to check.'
+      : pd && pd.outside ? `<b>${esc(pd.domain)}</b> <span class="faint">· outside our Duda: every scan reads it as visitors see it</span>`
       : pd ? `<b>${esc(pd.domain)}</b> <span class="faint">· published ${esc(fmtFull(pd.publishedAt))} (${esc(relTime(pd.publishedAt))})</span>` : '';
     const canVerify = done.length && !busy && !otherClaim(s.id) && !notLive;
     const btn = `<button class="btn ${!open.length ? 'primary' : ''} sm" data-verify ${canVerify ? '' : 'disabled'} title="Scan the published website and check every item marked Done">🌐 Verify ${done.length} Done item${done.length === 1 ? '' : 's'}</button>`;
@@ -12319,6 +12501,16 @@
     };
     // The quick actions, one line, under the item's details (full selector and longer labels are in the item's panel).
     const rowActs = (f0) => {
+      // An outside website has no preview or editor of ours: its page, the live page and the selector.
+      if (s.outside) {
+        const f = itemView(s, f0); const b = [];
+        const hasSel = f.selector && f.selector !== '(page)' && !/^\s*(head|meta|link|title)\b/i.test(f.selector);
+        if (hasSel) b.push(`<button class="linkbtn" data-inspect="${esc(f.id)}" title="Open the page with this element highlighted">👁 Page</button>`);
+        if (f.path && liveAtItem(s, f)) b.push(`<button class="linkbtn" data-liveat="${esc(f.id)}" title="Open this page on the website${hasSel ? ', as visitors see it' : ''}">🌐 Live</button>`);
+        if (hasSel) b.push(`<button class="linkbtn" data-copy="${esc(f.selector)}" title="Copy the selector: ${esc(f.selector)}">⧉ Copy selector</button>`);
+        if (can('item.status') && canRecheck(f)) b.push(`<button class="linkbtn" data-recheck="${esc(f.id)}" title="Read this page again and check whether this item is still there">⟳ Recheck</button>`);
+        return b.length ? `<div class="rw-acts">${b.join('')}</div>` : '';
+      }
       const f = itemView(s, f0);
       // Something in the page's head (title, favicon, tags) has nothing to point at on the page.
       const hasSel = f.selector && f.selector !== '(page)' && !/^\s*(head|meta|link|title)\b/i.test(f.selector);
@@ -14500,7 +14692,7 @@ footer{margin-top:30px;color:#8a919c;font-size:12px}@media print{body{background
     const load = async () => {
       const note = $('#inNote'), stage = $('#inStage');
       let html = '';
-      try { const r = await api('/api/fetch?' + new URLSearchParams({ host: s.host, site: s.siteId, path: page, device })); html = r.html || ''; if (!html) throw new Error(r.error || 'empty page'); }
+      try { const r = await api('/api/fetch?' + pageQuery(s, page, device)); html = r.html || ''; if (!html) throw new Error(r.error || 'empty page'); }
       catch (e) { note.textContent = 'Could not load the page: ' + e.message; return; }
       const doc = new DOMParser().parseFromString(html, 'text/html');
       let el = null; try { el = doc.querySelector(f.selector); } catch (e) { /* bad selector */ }
@@ -14512,7 +14704,7 @@ footer{margin-top:30px;color:#8a919c;font-size:12px}@media print{body{background
       doc.querySelectorAll('script:not([type="application/ld+json"])').forEach((x) => x.remove());
       doc.querySelectorAll('img[data-src]').forEach((im) => { if (!im.getAttribute('src')) im.setAttribute('src', im.getAttribute('data-src')); });
       doc.querySelectorAll('[data-srcset]').forEach((im) => im.setAttribute('srcset', im.getAttribute('data-srcset')));
-      const base = doc.createElement('base'); base.href = `https://${s.host}/`; doc.head.prepend(base);
+      const base = doc.createElement('base'); base.href = s.outside ? `https://${s.domain}/` : `https://${s.host}/`; doc.head.prepend(base);
       let msg = '';
       if (!el) msg = `This element wasn't found on the <b>${A.DEVICE_LABEL[device]}</b> version of <b>${esc(page)}</b>. Try another device or page above.`;
       else {

@@ -177,6 +177,20 @@ export const HELP_SECTIONS = [
 <li>Pick who to <b>Assign</b> it to, then <b>Add &amp; start audit</b>. The scan starts right away.</li>
 <li>When the scan finishes, the person who <b>added</b> the website and the person it's <b>assigned</b> to are notified (bell, desktop, and Slack if they've switched it on). If you ran the scan yourself you just see it on screen.</li>
 <li>You can also add a website from <b>Live DR Sites</b> with <b>Audit this website</b>.</li>
+<li><b>A website outside our Duda</b> (WordPress, another agency's Duda, anything else): paste its <b>address</b> (<code>www.example.com</code>). The dialog says "outside our Duda". The address of one of our own published websites is recognised and added as that Duda website instead.</li>
+</ul>
+<h3>Outside websites</h3>
+<ul>
+<li>There is no Duda Business Info to compare with, so the scan <b>reads the business details off the website itself</b>: the <b>footer</b> first, then its <b>Google business data (schema)</b>, then the rest of the home page and its contact page. Where the footer and the schema disagree (another phone number, another name), the footer's is used and the disagreement is shown; the scan also reports the schema as different.</li>
+<li>Its pages come from its <b>sitemap</b> (the one robots.txt names, or /sitemap.xml, /sitemap_index.xml, /wp-sitemap.xml); without one, the scan starts at the home page and follows its links. Every page is read <b>as visitors see it</b>, on the live website: there is no preview, editor or backup.</li>
+<li>Then every page is checked against those details like any audit: phone numbers, emails, names, addresses, links, schema, spelling and the rest.</li>
+<li>Open <b>Profile</b> to <b>check, edit or add</b> to the details (another phone line, a second email) and <b>Save details</b> or <b>Save and rescan</b>. Saved details are kept as they are on every later scan; until then a note on the audit asks for them to be checked.</li>
+</ul>
+<h3>Private audits</h3>
+<ul>
+<li>An outside website added by the app owner's personal account (<code>regencia.reymark28@gmail.com</code>, or the accounts in <code>PRIVATE_AUDITS_FOR</code>) is <b>🔒 Private</b>: only that account sees it, anywhere. Nobody else, admins included, can find, open or change it, be assigned or mentioned on it, or see it in the scan line, Team status, the activity logs or the False alarms list: to everybody else it is simply not there. Only its owner's own tabs ever scan it. It still takes one of the team's scan places while it scans, so somebody else's scan may wait in the line for a moment, as it would behind any scan.</li>
+<li>It counts in <b>no numbers</b>: not the Audits and Home totals (shown apart as "+ 1 private"), not anybody's items done or False alarms, not the stats or leaderboards. Its AI use is still part of the app's AI costs (the money is real), without its name.</li>
+<li>An outside website added by anybody else is a normal team audit.</li>
 </ul>`,
   },
   {

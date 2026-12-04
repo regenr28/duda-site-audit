@@ -185,6 +185,8 @@ export async function liveRec(id) {
   return { id: x.id, siteId: x.id, businessName: x.name || '', host: '', truth: { domain: x.domain || '' }, live: true };
 }
 export async function previewUrl(rec, path, device) {
+  // A website outside our Duda account has no preview: its published page is what is read.
+  if (rec && rec.outside && rec.domain) return { host: rec.domain, url: `${process.env.LIVE_FETCH_PROTOCOL || 'https'}://${rec.domain}${path || '/'}` };
   const host = rec.host && allowedHost(rec.host) ? rec.host : await savedEditorHost();
   if (!host && !process.env.CAPTURE_PREVIEW_ORIGIN) throw new Error('This website has no editor address on file yet.');
   const origin = process.env.CAPTURE_PREVIEW_ORIGIN || 'https://' + host;

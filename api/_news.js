@@ -4,6 +4,12 @@
 
 export const NEWS = [
   {
+    id: '2026-12-04-outside-websites', date: '2026-12-04', audience: 'all', tag: 'Audits',
+    title: 'Audit websites outside our Duda (WordPress and others)',
+    what: 'Paste a website\u2019s address in <b>+ New \u2192 New audit</b>. With no Duda Business Info to compare with, the scan reads the business details off the website itself: the footer first, then its schema, and flags where they disagree. Its pages come from its sitemap and are read as visitors see them; every page is then checked against those details. Check, edit or add to the details on the audit\u2019s <b>Profile</b>.',
+    where: ['<b>+ New \u2192 New audit</b>: paste the address.', 'The audit \u2192 <b>Profile</b>: the business details.'],
+  },
+  {
     id: '2026-12-03-added-date', date: '2026-12-03', audience: 'all', tag: 'Audits',
     title: 'When each audit item was added, under its status',
     what: 'Under each item\u2019s status: <b>Added</b> (when a scan found it), or <b>Back</b> (when a rescan found it again after it was closed), then <b>Changed</b> with who, when its status last changed. Items found before today show the date of the scan that first had them (\u201cAdded by Nov 20\u201d when it was already in the oldest scan kept). Next to <b>Changed:</b>, pick <b>Added or back</b> to list what today\u2019s scan found; or sort by <b>newest added first</b>.',

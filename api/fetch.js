@@ -40,7 +40,10 @@ async function handler(req, res) {
     url = `${process.env.LIVE_FETCH_PROTOCOL || 'https'}://${dom}${path || '/'}`;
   }
   try {
-    const r = await fetchWithTimeout(url, { headers: { 'User-Agent': UAS[device], Accept: 'text/html' }, redirect: 'follow' }, 25000);
+    // A website outside our Duda account (its address typed by a person): only ever a public address.
+    const outside = live && /^ext-/.test(site);
+    const r = outside ? await fetchPublic(url, { headers: { 'User-Agent': UAS[device], Accept: 'text/html,application/xml,text/xml,text/plain;q=0.9,*/*;q=0.8' } }, 25000)
+      : await fetchWithTimeout(url, { headers: { 'User-Agent': UAS[device], Accept: 'text/html' }, redirect: 'follow' }, 25000);
     const html = await r.text();
     res.setHeader('Cache-Control', 'no-store');
     // finalUrl: where the page ended up after any redirect, so a scan knows a page now opens another one.

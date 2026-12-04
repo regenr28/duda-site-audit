@@ -57,7 +57,7 @@ function writeCmds(key, type, val, pttl) {
 const GROUPS = [
   ['Form submissions and contacts', /^(lead|ctv|formhit|ih)/],
   ['Auto audit results', /^cw/],
-  ['Audits and audit items', /^(site|fstate|fnum|seq|index|act|scan|removed|fa|fixedchecks|bihist|pages|img|cap|thumb|psi|health|ai|anprov|sugg|helpq)/],
+  ['Audits and audit items', /^(site|fstate|fnum|seq|index|pindex|act|scan|removed|fa|fixedchecks|bihist|pages|img|cap|thumb|psi|health|ai|anprov|sugg|helpq)/],
   ['Comments', /^(cmt|conv|watch|sitefeed)/],
   ['Client tickets', /^tk/],
   ['Projects', /^proj/],

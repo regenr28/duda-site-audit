@@ -2561,3 +2561,22 @@ table.findings .st-when .sw-add { color: var(--muted); }
 .ff-range { display: inline-flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .ff-range label { display: inline-flex; gap: 6px; align-items: center; font-size: 13px; color: var(--muted); }
 .ff-range input[type=date] { padding: 6px 8px; border: 1px solid var(--border-strong); border-radius: 8px; background: var(--panel); color: var(--text); font: inherit; }
+
+/* ---------- Outside websites and private audits (update 243) ---------- */
+.out-chip { font-weight: 500; }
+.priv-chip { background: var(--panel-2, #f3f1ff); color: var(--text); border: 1px solid var(--border); font-weight: 600; }
+.sh-title h1 .badge { font-size: 12px; vertical-align: middle; margin-left: 4px; }
+.out-biz-note { margin-top: 8px; }
+.out-prof .out-form { display: grid; gap: 10px; max-width: 720px; }
+.out-prof .out-form textarea { font-family: inherit; font-size: 13px; }
+.out-prof .out-form > .field:not(label) { display: grid; gap: 5px; font-weight: 550; font-size: 13px; }
+.out-prof .out-form .faint.small { font-weight: 400; }
+.out-prof .out-addr { display: grid; grid-template-columns: 2fr 1.2fr .6fr .7fr; gap: 6px; margin-top: 4px; }
+@media (max-width: 640px) { .out-prof .out-addr { grid-template-columns: 1fr 1fr; } }
+.out-prof .out-acts { display: flex; gap: 8px; flex-wrap: wrap; }
+.out-conf { margin: 8px 0 12px; }
+.out-conf .oc-row { margin-top: 6px; line-height: 1.5; }
+.out-src { margin-top: 14px; max-width: 900px; }
+.out-src-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-top: 8px; }
+.out-src-grid > div > div { margin-top: 2px; overflow-wrap: anywhere; }
+@media (max-width: 640px) { .out-src-grid { grid-template-columns: 1fr; } }

@@ -165,6 +165,9 @@ function summary(site, comments) {
     ...(site.verify ? { verify: { at: site.verify.at, ok: site.verify.ok, still: site.verify.still } } : {}),
     // When the auto audit last read the live website for this audit, and what it found then.
     ...(site.autoLive ? { autoLive: { at: site.autoLive.at, pub: site.autoLive.pub, n: site.autoLive.n, c: site.autoLive.c } } : {}),
+    // A website outside the agency's Duda account, read from its URL; private: only its owner sees it.
+    ...(site.outside ? { outside: true, domain: site.domain || '', url: site.url || '', bizOk: !!(site.biz && site.biz.confirmedAt) } : {}),
+    ...(site.priv ? { priv: site.priv } : {}),
   };
 }
 // The website list loads every summary at once, so keep each one small (no scan log, no AI details)
@@ -177,8 +180,22 @@ function slimScan(sc) {
   if (o.error) o.error = String(o.error).slice(0, 200);
   return o;
 }
+// ---------------------------------------------------------------------------
+// OUTSIDE WEBSITES and PRIVATE AUDITS
+// A website outside the agency's Duda account is audited from its URL (its published pages). One added
+// by an account on PRIVATE_AUDITS_FOR is PRIVATE: only that account sees it, anywhere (not even the
+// admins), and nothing from it counts in any team number. Its summary lives in `pindex` (never in
+// `index`), so every list, board, report and number built from `index` leaves it out by construction.
+// ---------------------------------------------------------------------------
+const PRIVATE_FOR = () => String(process.env.PRIVATE_AUDITS_FOR || 'regencia.reymark28@gmail.com').split(/[\s,;]+/).map(normEmail).filter(Boolean);
+export const isPrivate = (site) => !!(site && site.priv);
+const ownsPrivate = (me, site) => !!(me && site && site.priv && normEmail(me.email) === normEmail(site.priv));
+/** The ids of private audits, and their owners: to leave them out of team activity lists. */
+async function privateIds() { const [raw] = await redis(['HGETALL', P + 'pindex']); const o = {}; Object.entries(pairs(raw, true)).forEach(([id, x]) => { o[id] = (x && x.priv) || ''; }); return o; }
 /** Is this website one of theirs? True for everyone who may see every website. */
 async function canSeeSite(me, site) {
+  // A private audit: its owner only, whatever the role.
+  if (isPrivate(site)) return ownsPrivate(me, site);
   if (await can(me, 'site.viewall')) return true;
   const mine = normEmail(me.email);
   return [].concat(site.people || [], site.assignee || '', site.addedBy || '', (site.watchers || []).map((w) => w.email)).some((e) => e && normEmail(e) === mine);
@@ -198,6 +215,7 @@ async function bringIn(siteKey, me, emails, why) {
   if (!want.length) return;
   const [raw] = await redis(['GET', P + 'site:' + siteKey]);
   const site = unpackJSON(raw); if (!site) return;
+  if (isPrivate(site)) return; // nobody else is ever brought into a private audit
   const users = await listUsers();
   const has = (e) => [].concat(site.people || [], site.assignee || '', site.addedBy || '').some((x) => x && normEmail(x) === e);
   const fresh = want.map((e) => users.find((u) => normEmail(u.email) === e && u.role !== 'client' && u.status === 'active')).filter((u) => u && !has(normEmail(u.email)));
@@ -210,8 +228,12 @@ async function bringIn(siteKey, me, emails, why) {
 
 export async function saveIndex(id) {
   const l = await loadSite(id);
-  // Version counters let open browsers ask "anything new?" with one tiny read instead of reloading everything
-  if (l) await redis(['HSET', P + 'index', id, JSON.stringify(summary(l.site, l.comments))], ['INCR', P + 'ver:index'], ['INCR', P + 'ver:s:' + id]);
+  // Version counters let open browsers ask "anything new?" with one tiny read instead of reloading everything.
+  // A private audit's summary goes to `pindex` only (and never stays in `index`).
+  if (l) {
+    const sum = JSON.stringify(summary(l.site, l.comments));
+    await redis(isPrivate(l.site) ? ['HSET', P + 'pindex', id, sum] : ['HSET', P + 'index', id, sum], isPrivate(l.site) ? ['HDEL', P + 'index', id] : ['HDEL', P + 'pindex', id], ['INCR', P + 'ver:index'], ['INCR', P + 'ver:s:' + id]);
+  }
   return l ? summary(l.site, l.comments) : null;
 }
 // Scan claims: queued items hold for 15 min (refreshed every 5 min while the queue waits), a running scan for 3 min
@@ -291,6 +313,21 @@ async function lineState() {
   Object.entries(pairs(wk, true)).forEach(([cid, w]) => { if (w && w.at > Date.now() - 3 * 60000) workers.push(Object.assign({ cid }, w)); else gone.push(cid); });
   if (gone.length) { try { await redis(['HDEL', WORKERS, ...gone]); } catch (e) { /* tidy-up only */ } }
   return { line: sortLine(rl, ro).map((x, i) => Object.assign(x, { pos: i + 1 })), claims, autoPause: jparse(ap) || null, workers, cap: SCAN_MAX() };
+}
+/**
+ * Scan claims and the scan line without anybody else's private audits: to everybody but its owner a
+ * private audit waiting or scanning is simply not there (it still takes its place in the team's scan
+ * capacity, so another scan may wait for a free slot, as it would for any scan).
+ */
+const hiddenFrom = (me, priv) => (id) => id in priv && normEmail(priv[id]) !== normEmail(me.email);
+function redactClaims(claims, me, priv) {
+  const hidden = hiddenFrom(me, priv); const out = {};
+  Object.entries(claims || {}).forEach(([id, c]) => { if (!hidden(id)) out[id] = c; });
+  return out;
+}
+function redactLine(st, me, priv) {
+  const hidden = hiddenFrom(me, priv);
+  return Object.assign({}, st, { line: (st.line || []).filter((x) => x && !hidden(x.id)).map((x, i) => Object.assign({}, x, { pos: i + 1 })), claims: redactClaims(st.claims, me, priv) });
 }
 async function log(siteId, me, type, text, extra = {}) {
   const e = { id: newId(6), at: now(), by: me.email, byName: me.name, type, text, ...extra };
@@ -403,7 +440,7 @@ async function handler(req, res) {
       const op = req.query.op || 'list';
       if (op === 'list') {
         // Scan claims (who has a website queued or scanning) ride along with every poll; the list is tiny
-        if (req.query.since) { const [v, cl] = await redis(['GET', P + 'ver:index'], ['HGETALL', P + 'scanclaims']); if (String(v || 0) === String(req.query.since)) return res.status(200).json({ unchanged: true, ver: String(v || 0), claims: await freshClaims(cl), build: buildId() }); }
+        if (req.query.since) { const [v, cl] = await redis(['GET', P + 'ver:index'], ['HGETALL', P + 'scanclaims']); if (String(v || 0) === String(req.query.since)) return res.status(200).json({ unchanged: true, ver: String(v || 0), claims: redactClaims(await freshClaims(cl), me, await privateIds()), build: buildId() }); }
         const [idx, v, cl, fx, jc, exr] = await redis(['HGETALL', P + 'index'], ['GET', P + 'ver:index'], ['HGETALL', P + 'scanclaims'], ['HGETALL', P + 'fixedchecks'], ['HGETALL', P + 'jag:cards'], ['GET', P + 'exsets']);
         const exv = (jparse(exr) || {}).v || 0;
         // Checks that were corrected after somebody reported them: a website scanned before one of
@@ -430,15 +467,20 @@ async function handler(req, res) {
           const mine = normEmail(me.email);
           sites = sites.filter((x) => [].concat(x.people || [], x.assignee || [], x.addedBy || [], (x.watch || []).map((w) => w.e)).some((e) => normEmail(e) === mine));
         }
-        return res.status(200).json({ mode: 'kv', sites, scoped: !seeAll, ver: String(v || 0), claims: await freshClaims(cl), fixedChecks: pairs(fx, true), build: buildId() });
+        // This person's own private audits (nobody else's, whatever their role).
+        const [pidx] = await redis(['HGETALL', P + 'pindex']);
+        const myPriv = Object.values(pairs(pidx, true)).filter((x) => x && x.id && normEmail(x.priv) === normEmail(me.email));
+        sites = sites.filter((x) => !x.priv).concat(myPriv);
+        return res.status(200).json({ mode: 'kv', sites, scoped: !seeAll, ver: String(v || 0), claims: redactClaims(await freshClaims(cl), me, await privateIds()), fixedChecks: pairs(fx, true), build: buildId() });
       }
       // Who is scanning or waiting where, and whether auto audits are paused: polled while scans are on.
       if (op === 'claims') {
         const [cl, ap] = await redis(['HGETALL', P + 'scanclaims'], ['GET', P + 'autopause']);
-        return res.status(200).json({ claims: await freshClaims(cl), autoPause: jparse(ap) || null });
+        return res.status(200).json({ claims: redactClaims(await freshClaims(cl), me, await privateIds()), autoPause: jparse(ap) || null });
       }
       // The team's scan line: what is waiting (in order), what is scanning where, and which tabs can scan.
-      if (op === 'line') return res.status(200).json(await lineState());
+      // Somebody else's private audit is not in it at all.
+      if (op === 'line') return res.status(200).json(redactLine(await lineState(), me, await privateIds()));
       // Requests from other people to change this tab's scan line (move to the front, remove): read once.
       if (op === 'lineask') {
         const cid = String(req.query.cid || '').slice(0, 40); if (!cid) return res.status(200).json({ asks: [] });
@@ -552,7 +594,7 @@ async function handler(req, res) {
       if (op === 'removed') {
         // Audits that were taken off the list: what it was, who removed it, when and why.
         const [all] = await redis(['HGETALL', P + 'removed']);
-        let rows = Object.values(pairs(all, true));
+        let rows = Object.values(pairs(all, true)).filter((x) => !x.priv || normEmail(x.priv) === normEmail(me.email));
         if (!(await can(me, 'activity.view'))) rows = rows.filter((x) => x.removedBy === me.email || x.addedBy === me.email || x.assignee === me.email);
         rows.sort((a, c) => String(c.removedAt || '').localeCompare(String(a.removedAt || '')));
         return res.status(200).json({ rows: rows.slice(0, 400) });
@@ -560,7 +602,8 @@ async function handler(req, res) {
       if (op === 'gactivity') {
         if (await denyUnless(res, me, 'activity.view', 'Your role does not allow seeing the activity log.')) return;
         const [list] = await redis(['LRANGE', P + 'gact', 0, 999]);
-        return res.status(200).json({ items: (list || []).map((x) => jparse(x)).filter(Boolean) });
+        const priv = await privateIds();
+        return res.status(200).json({ items: (list || []).map((x) => jparse(x)).filter((e) => e && !(e.siteId && e.siteId in priv)) });
       }
       if (op === 'userActivity') {
         // Everything one member did (newest first), plus the websites they touched most recently
@@ -572,8 +615,10 @@ async function handler(req, res) {
         // A website that is no longer on the Audits list still has a name: take it from the removed record.
         const gone = new Map(Object.entries(pairs(rem, true)).map(([id, x]) => [id, x]));
         const items = []; const seenIds = new Set();
+        // A private audit is nobody's business but its owner's: left out of everyone's activity (theirs included, it is no team work).
+        const priv = await privateIds();
         (own || []).forEach((raw) => {
-          const e = jparse(raw); if (!e) return; seenIds.add(e.id);
+          const e = jparse(raw); if (!e || (e.siteKey && e.siteKey in priv)) return; seenIds.add(e.id);
           const x = byId.get(e.siteKey); const r = x ? null : gone.get(e.siteKey);
           items.push(Object.assign(e, { siteName: x ? x.businessName || x.siteId : (r ? r.businessName || r.siteId : e.siteName || 'No longer on the Audits list'),
             siteStatus: x ? x.status : '', removedSite: x ? false : true, removedInfo: r || null }));
@@ -622,7 +667,71 @@ async function handler(req, res) {
         if ((got || []).some((raw) => { const x = jparse(raw); return x && peekOnly(me.email, x); })) return res.status(403).json({ error: 'You are only watching this website (read-only).' });
       }
     }
+    // A private audit: nothing about it can be read or changed by anybody but its owner.
+    {
+      const keys = [b.id, b.siteId].filter((k) => typeof k === 'string' && k);
+      if (keys.length) {
+        const [got] = await redis(['HMGET', P + 'pindex', ...keys]);
+        if ((got || []).some((raw) => { const x = jparse(raw); return x && x.priv && normEmail(x.priv) !== normEmail(me.email); })) return res.status(404).json({ error: 'Not found' });
+      }
+    }
     switch (b.op) {
+      // A website OUTSIDE the agency's Duda account, from its address: read as visitors see it.
+      case 'createOutside': {
+        if (await denyUnless(res, me, 'site.add', 'Your role does not allow adding websites.')) return;
+        let u;
+        try { u = new URL(/^https?:\/\//i.test(String(b.url || '').trim()) ? String(b.url).trim() : 'https://' + String(b.url || '').trim()); } catch (e) { return res.status(400).json({ error: 'That is not a website address.' }); }
+        const domain = u.hostname.toLowerCase();
+        if (!/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(domain) || /^(localhost|\d+\.\d+\.\d+\.\d+)$/.test(domain)) return res.status(400).json({ error: 'That is not a website address.' });
+        if (/(^|\.)(multiscreensite\.com|responsivesiteeditor\.com|dudaone\.com|duda\.co)$/.test(domain)) return res.status(400).json({ error: 'That is a Duda editor address: paste the site ID or editor link instead.' });
+        const base = domain.replace(/^www\./, '');
+        const priv = PRIVATE_FOR().includes(normEmail(me.email)) ? me.email : '';
+        // The same website twice: in the team list, or (private) in this person's own.
+        const [idx, pidx] = await redis(['HGETALL', P + 'index'], ['HGETALL', P + 'pindex']);
+        const mineP = Object.values(pairs(pidx, true)).filter((x) => x && normEmail(x.priv) === normEmail(me.email));
+        const dup = Object.values(pairs(idx, true)).concat(mineP).find((x) => x && x.outside && String(x.domain || '').replace(/^www\./, '') === base);
+        if (dup) return res.status(409).json({ error: 'Already in the list', id: dup.id });
+        const id = newId(8);
+        const site = { id, siteId: 'ext-' + newId(10).toLowerCase().replace(/[^a-z0-9]/g, 'x'), outside: true, domain, url: `https://${domain}/`, host: domain, editorUrl: '',
+          businessName: '', assignee: priv ? me.email : b.assignee || '', status: 'Not started', addedBy: me.email, addedByName: me.name, createdAt: now(), updatedAt: now(),
+          findings: [], scan: { state: 'idle' }, people: [...new Set([me.email, priv ? '' : b.assignee].filter(Boolean))], ...(priv ? { priv: me.email } : {}) };
+        // Its pages are read on this domain only (the page reader refuses any other for this website).
+        await redis(['SET', P + 'site:' + id, packJSON(site)], ['SET', P + 'livedom:' + site.siteId, domain]);
+        await log(id, me, 'site', `added this website (outside our Duda: ${domain})${priv ? ' · private' : ''}`);
+        if (!priv) await globalLog(me, 'site-add', `added the outside website ${domain}`, { siteId: id, siteRef: domain });
+        return res.status(200).json(await saveIndex(id));
+      }
+      // The business details of an outside website: what the scan detected (kept as the details until a
+      // person confirms them), and the details a person checked, edited or added (then kept as they are).
+      case 'bizSave': {
+        const [raw] = await redis(['GET', P + 'site:' + b.id]);
+        const site = unpackJSON(raw); if (!site || !site.outside) return res.status(404).json({ error: 'Not found' });
+        const clip = (v, n) => String(v || '').trim().slice(0, n);
+        const tidy = (x) => {
+          x = x || {};
+          const phones = [...new Set([].concat(x.phones || []).map((p) => String(p).replace(/\D/g, '').replace(/^1(?=\d{10}$)/, '')).filter((p) => p.length === 10))].slice(0, 6);
+          const emails = [...new Set([].concat(x.emails || []).map((e) => clip(e, 120).toLowerCase()).filter((e) => /^[^@\s]+@[^@\s]+\.[a-z]{2,}$/.test(e)))].slice(0, 6);
+          const a = x.address || {};
+          const address = a && (a.street || a.city || a.zip) ? { street: clip(a.street, 160), city: clip(a.city, 80), region: clip(a.region, 40), zip: clip(a.zip, 12) } : null;
+          const socials = {}; Object.entries(x.socials || {}).forEach(([n, l]) => { const k = clip(n, 30).toLowerCase(); const v = [].concat(l || []).map((u) => clip(u, 300)).filter((u) => /^https?:\/\//i.test(u)).slice(0, 4); if (k && v.length) socials[k] = v; });
+          return { name: clip(x.name, 160), phones, emails, address, socials };
+        };
+        if (b.detected) {
+          const d = b.detected;
+          site.bizDetected = Object.assign(tidy(d.merged), { at: now(), from: d.merged && d.merged.from ? d.merged.from : {}, conflicts: [].concat(d.merged && d.merged.conflicts || []).slice(0, 20).map((c) => ({ field: clip(c.field, 40), footer: clip(c.footer, 300), schema: clip(c.schema, 300) })),
+            sources: Object.fromEntries(['footer', 'schema', 'page'].map((k) => [k, d[k] ? tidy(d[k]) : null])), pages: [].concat(d.pages || []).slice(0, 4).map((x) => clip(x, 200)) });
+          // Not confirmed by a person yet: the detected details are the details.
+          if (!(site.biz && site.biz.confirmedAt)) site.biz = Object.assign(tidy(d.merged), { detected: true });
+        }
+        if (b.biz) {
+          site.biz = Object.assign(tidy(b.biz), { confirmedBy: me.email, confirmedByName: me.name, confirmedAt: now() });
+          if (site.biz.name) site.businessName = site.biz.name;
+          await log(b.id, me, 'biz', 'checked and saved the business details' + (b.note ? ' · ' + clip(b.note, 200) : ''));
+        }
+        site.updatedAt = now();
+        await redis(['SET', P + 'site:' + b.id, packJSON(site)]);
+        return res.status(200).json({ biz: site.biz, bizDetected: site.bizDetected || null, summary: await saveIndex(b.id) });
+      }
       case 'create': {
         if (await denyUnless(res, me, 'site.add', 'Your role does not allow adding websites.')) return;
         if (!b.siteId || !/^[A-Za-z0-9_-]{4,}$/.test(b.siteId)) return res.status(400).json({ error: 'Bad site id' });
@@ -661,7 +770,8 @@ async function handler(req, res) {
         let backup = null;
         const recent = (site.backups || []).some((x) => x.ok && Date.now() - Date.parse(x.at) < 30 * 60000);
         const wanted = b.backup === undefined ? !wasScanned && !(site.backups || []).some((x) => x.auto) : !!b.backup;
-        if (b.scan && b.scan.state === 'scanning' && wanted && !recent && site.siteId) {
+        // An outside website is not in our Duda account: nothing to back up there.
+        if (b.scan && b.scan.state === 'scanning' && wanted && !recent && site.siteId && !site.outside) {
           const taken = new Set((site.backups || []).map((x) => x.name));
           backup = await createBackup(site.siteId, me, b.stamp, taken);
           site.backups = [{ name: backup.name, at: now(), by: me.email, byName: me.name, auto: true, ok: backup.ok, error: backup.error || '' }].concat(site.backups || []).slice(0, 20);
@@ -1062,7 +1172,7 @@ async function handler(req, res) {
           ...(x.files ? { files: 1 } : {}),
           ...(x.seo && typeof x.seo === 'object' ? { seo: { site: String(x.seo.site || '').slice(0, 64), pub: String(x.seo.pub || '').slice(0, 40), name: String(x.seo.name || '').slice(0, 120) } } : {}),
         } : null)).filter((x) => x && x.id && !seen.has(x.id) && seen.add(x.id));
-        if (!items.length) return res.status(200).json(Object.assign(await lineState(), { ok: [], taken: [], already: [] }));
+        if (!items.length) return res.status(200).json(Object.assign(redactLine(await lineState(), me, await privateIds()), { ok: [], taken: [], already: [] }));
         const [rl, ro] = await redis(['HGETALL', LINE], ['HGETALL', LORD]);
         const line = sortLine(rl, ro); const waiting = new Set(line.map((x) => x.id));
         const locks = await redis(...items.map((x) => ['GET', P + 'scanlock:' + x.id]));
@@ -1088,7 +1198,7 @@ async function handler(req, res) {
           const at = now();
           await redis(['HDEL', LORD, ...add.map((x) => x.id)], ['HSET', LINE, ...add.flatMap((x) => { const it = Object.assign({}, x, { by: me.email, byName: me.name, at }); delete it.id; return [x.id, JSON.stringify(it)]; })]);
         }
-        return res.status(200).json(Object.assign(await lineState(), { ok: add.map((x) => x.id), taken, already }));
+        return res.status(200).json(Object.assign(redactLine(await lineState(), me, await privateIds()), { ok: add.map((x) => x.id), taken, already }));
       }
       case 'lineNext': {
         // A tab with room asks for the next websites to scan. Each is taken atomically (the same lock as
@@ -1098,8 +1208,9 @@ async function handler(req, res) {
         const n = Math.max(0, Math.min(2, Number(b.n) || 0));
         await redis(['HSET', WORKERS, cid, JSON.stringify({ by: me.email, byName: me.name, at: Date.now(), free: n })]);
         let st = await lineState();
+        const priv = await privateIds(); const hidden = hiddenFrom(me, priv);
         // A tab opened before an update would scan with the old checks: it helps again once reloaded.
-        if (b.build && b.build !== buildId()) return res.status(200).json(Object.assign(st, { got: [], stale: true }));
+        if (b.build && b.build !== buildId()) return res.status(200).json(Object.assign(redactLine(st, me, priv), { got: [], stale: true }));
         const got = [];
         if (n && st.line.length) {
           const live = Object.values(st.claims).filter((c) => c.state !== 'queued');
@@ -1111,6 +1222,8 @@ async function handler(req, res) {
           for (const x of st.line) {
             if (room <= 0) break;
             if (x.k === 'seo' && (paused || (teamBusy && !x.mv))) continue;
+            // Somebody else's private audit is only ever scanned in its owner's own tabs.
+            if (hidden(x.id)) continue;
             let [r] = await redis(['SET', P + 'scanlock:' + x.id, cid, 'NX', 'PX', SCAN_TTL]);
             if (r !== 'OK') {
               const [h, cr] = await redis(['GET', P + 'scanlock:' + x.id], ['HGET', P + 'scanclaims', x.id]); const hc = jparse(cr) || {};
@@ -1127,7 +1240,7 @@ async function handler(req, res) {
           }
           if (got.length || st.line.some((x) => x.gone)) st.line = st.line.filter((x) => !x.gone && !got.some((g) => g.id === x.id)).map((x, i) => Object.assign(x, { pos: i + 1 }));
         }
-        return res.status(200).json(Object.assign(st, { got }));
+        return res.status(200).json(Object.assign(redactLine(st, me, priv), { got }));
       }
       case 'lineMove': {
         // Somebody dragged the line (or pressed "Move to the front"): this is the new order, for everyone.
@@ -1136,21 +1249,25 @@ async function handler(req, res) {
         const ids = Array.isArray(b.ids) ? b.ids.map(String).slice(0, 2000) : [];
         const [rl, ro] = await redis(['HGETALL', LINE], ['HGETALL', LORD]);
         const line = sortLine(rl, ro); const here = new Map(line.map((x) => [x.id, x]));
-        const order = ids.filter((x, i) => here.has(x) && ids.indexOf(x) === i); order.push(...line.map((x) => x.id).filter((x) => !order.includes(x)));
-        if (order.length) await redis(['HSET', LORD, ...order.flatMap((x, i) => [x, JSON.stringify({ o: i, ...(x === id ? { mv: { n: me.name, by: me.email, at: now(), to: i + 1 } } : here.get(x).mv ? { mv: here.get(x).mv } : {}) })])]);
-        return res.status(200).json(await lineState());
+        // Somebody else's private audits are not in the line this person sees: they keep their places.
+        const hidden = hiddenFrom(me, await privateIds());
+        const order = ids.filter((x, i) => here.has(x) && !hidden(x) && ids.indexOf(x) === i); order.push(...line.map((x) => x.id).filter((x) => !order.includes(x) && !hidden(x)));
+        line.forEach((x, i) => { if (hidden(x.id)) order.splice(Math.min(i, order.length), 0, x.id); });
+        if (order.length) await redis(['HSET', LORD, ...order.flatMap((x, i) => [x, JSON.stringify({ o: i, ...(x === id && !hidden(x) ? { mv: { n: me.name, by: me.email, at: now(), to: i + 1 } } : here.get(x).mv ? { mv: here.get(x).mv } : {}) })])]);
+        return res.status(200).json(redactLine(await lineState(), me, await privateIds()));
       }
       case 'lineRemove': {
         // Take websites out of the line before they start. An SEO auto audit taken out is let go, so it
         // comes back the next time it is due.
         if (await denyUnless(res, me, 'site.scan', 'Your role does not allow running scans.')) return;
-        const ids = [...new Set([].concat(b.ids || (b.id ? [b.id] : [])).map(String))].slice(0, 2000);
+        const hiddenR = hiddenFrom(me, await privateIds());
+        const ids = [...new Set([].concat(b.ids || (b.id ? [b.id] : [])).map(String))].filter((x) => !hiddenR(x)).slice(0, 2000);
         if (ids.length) {
           const raw = await redis(...ids.map((x) => ['HGET', LINE, x]));
           const seoLocks = raw.map((r) => jparse(r)).filter((x) => x && x.seo && x.seo.site).map((x) => P + 'seolock:' + x.seo.site);
           await redis(['HDEL', LINE, ...ids], ['HDEL', LORD, ...ids], ...(seoLocks.length ? [['DEL', ...seoLocks]] : []));
         }
-        return res.status(200).json(await lineState());
+        return res.status(200).json(redactLine(await lineState(), me, await privateIds()));
       }
       case 'lineGiveBack': {
         // A tab is closing (or reloading) in the middle of scans: they go back to the front of the line
@@ -1505,6 +1622,7 @@ async function handler(req, res) {
         if (('status' in ch || 'assignee' in ch) && await denyUnless(res, me, 'site.manage', 'Your role does not allow changing a website\u2019s status or owner.')) return;
         const [raw] = await redis(['GET', P + 'site:' + b.id]);
         const site = unpackJSON(raw); if (!site) return res.status(404).json({ error: 'Not found' });
+        if (isPrivate(site) && 'assignee' in ch && ch.assignee && normEmail(ch.assignee) !== normEmail(site.priv)) return res.status(400).json({ error: 'This audit is private: it can only be yours.' });
         const users = await listUsers();
         const nameOf = (e) => (e === '-' ? 'no one' : (users.find((u) => u.email === e) || {}).name || 'Unassigned');
         const siteName = site.businessName || site.siteId;
@@ -1512,7 +1630,7 @@ async function handler(req, res) {
         if ('status' in ch && SITE_STATUSES.includes(ch.status) && ch.status !== site.status) {
           const was = site.status;
           await log(b.id, me, 'status', `changed website status from "${was}" to "${ch.status}"${reason ? ` · ${reason}` : ''}`);
-          if (ch.status === 'Complete') { site.completedBy = me.email; site.completedByName = me.name; site.completedAt = now(); await bump(me.email, 'sitesComplete'); }
+          if (ch.status === 'Complete') { site.completedBy = me.email; site.completedByName = me.name; site.completedAt = now(); if (!isPrivate(site)) await bump(me.email, 'sitesComplete'); }
           if (was === 'Complete' && ch.status !== 'Complete') {
             // Someone reopened a finished audit: tell whoever completed it (and the assignee)
             for (const email of [...new Set([site.completedBy, site.assignee].filter((e) => e && e !== me.email))]) {
@@ -1642,6 +1760,8 @@ async function handler(req, res) {
         if ('status' in ch && await denyUnless(res, me, 'item.status', 'Your role does not allow changing audit item statuses.')) return;
         if ('assignee' in ch && await denyUnless(res, me, 'item.assign', 'Your role does not allow assigning audit items.')) return;
         const l = await loadSite(b.siteId); if (!l) return res.status(404).json({ error: 'Not found' });
+        // A private audit's items go to its owner only.
+        if (isPrivate(l.site) && 'assignee' in ch && ch.assignee && ch.assignee !== '-' && normEmail(ch.assignee) !== normEmail(l.site.priv)) return res.status(400).json({ error: 'This audit is private: its items can only be yours.' });
         const ids = [].concat(b.findingIds || []);
         const users = await listUsers();
         const nameOf = (e) => (users.find((u) => u.email === e) || {}).name || 'Unassigned';
@@ -1667,11 +1787,13 @@ async function handler(req, res) {
         }
         // False alarms feed the admins' review list, so the checks can be improved
         const faCmds = [];
-        const faKeys = touched.filter((t) => t.kind === 'status' && (t.to === 'false' || t.from === 'false')).map((t) => b.siteId + ':' + t.f.id);
+        // …except a private audit's: its False alarms stay on it (the admins never see them).
+        const faTouched = isPrivate(l.site) ? [] : touched.filter((t) => t.kind === 'status' && (t.to === 'false' || t.from === 'false'));
+        const faKeys = faTouched.map((t) => b.siteId + ':' + t.f.id);
         const faOld = faKeys.length ? (await redis(['HMGET', P + 'fa', ...faKeys]))[0] || [] : [];
         const faValue = [];
         const note = String(ch.note || '').trim().slice(0, 1000);
-        touched.filter((t) => t.kind === 'status' && (t.to === 'false' || t.from === 'false')).forEach((t, k) => {
+        faTouched.forEach((t, k) => {
           const key = b.siteId + ':' + t.f.id;
           const old = jparse(faOld[k]);
           const f = t.f;
@@ -1690,7 +1812,7 @@ async function handler(req, res) {
         // Indexed by the value itself, so the next audit that flags the same number can say
         // "this was marked a False alarm before, and here is the reason".
         for (const rec of faValue) { if (rec.active) await rememberFalseAlarm(rec); else await forgetFalseAlarm(rec); }
-        const marked = touched.filter((t) => t.kind === 'status' && t.to === 'false');
+        const marked = isPrivate(l.site) ? [] : touched.filter((t) => t.kind === 'status' && t.to === 'false');
         if (marked.length) {
           for (const a of users.filter((u) => u.role === 'admin' && u.status === 'active' && u.email !== me.email)) {
             await notify(a.email, { by: me.email, byName: me.name, siteId: b.siteId, siteName: l.site.businessName || l.site.siteId, findingNum: marked[0].f.num,
@@ -1702,7 +1824,8 @@ async function handler(req, res) {
         }
         // Per-person counters (Done / False alarm / On hold / For clarification), for the team stats
         const FIELD = { done: 'itemsDone', false: 'itemsFalse', hold: 'itemsHold', clarification: 'itemsClarify', open: 'itemsReopen' };
-        for (const t of touched.filter((x) => x.kind === 'status')) await bump(me.email, FIELD[t.to] || '');
+        // A private audit counts in nobody's numbers.
+        if (!isPrivate(l.site)) for (const t of touched.filter((x) => x.kind === 'status')) await bump(me.email, FIELD[t.to] || '');
         for (const t of touched.slice(0, 20)) {
           if (t.kind === 'status') await log(b.siteId, me, 'item-status', `changed #${t.f.num} from "${FLABEL[t.from]}" to "${FLABEL[t.to]}"${t.to === 'false' && note ? ` (reason: ${note.slice(0, 120)})` : ''}${t.took ? `, and it is now assigned to ${me.name}${t.f.assignee ? ` (was ${nameOf(t.f.assignee)})` : ''}` : ''}`, { findingId: t.f.id, findingNum: t.f.num });
           else {
@@ -1775,7 +1898,8 @@ async function handler(req, res) {
         const users = (await listUsers()).filter((u) => u.status === 'active');
         // @Admins is one token that means everyone who can answer. Expanded here rather than in the
         // browser, so who it reaches is decided by the member list as it stands right now.
-        const asked = [].concat(b.mentions || []);
+        // On a private audit nobody else can be mentioned: they could not open it.
+        const asked = isPrivate(l.site) ? [] : [].concat(b.mentions || []);
         const mentions = [];
         asked.forEach((e) => {
           if (e === GROUP_ADMINS) { users.filter((u) => u.role === 'admin').forEach((u) => { if (!mentions.includes(u.email)) mentions.push(u.email); }); return; }
@@ -1839,11 +1963,11 @@ async function handler(req, res) {
           status: site.status || '', assignee: site.assignee || '', assigneeName: whoName(site.assignee), addedBy: site.addedBy || '', addedByName: site.addedByName || whoName(site.addedBy),
           completedBy: site.completedBy || '', completedByName: site.completedByName || '', completedAt: site.completedAt || '', addedAt: site.createdAt || site.addedAt || '',
           findings: f.length, cleared: f.filter(cleared).length, comments: (cm || []).length,
-          removedBy: me.email, removedByName: me.name, removedAt: now(), reason };
+          removedBy: me.email, removedByName: me.name, removedAt: now(), reason, ...(site.priv ? { priv: site.priv } : {}) };
         await redis(['DEL', P + 'site:' + b.id, P + 'fstate:' + b.id, P + 'fnum:' + b.id, P + 'fadd:' + b.id, P + 'seq:' + b.id, P + 'cmt:' + b.id, P + 'act:' + b.id, P + 'ailock:' + b.id, P + 'scanlock:' + b.id, P + 'ver:s:' + b.id, ...imgKeys],
-          ['HDEL', P + 'index', b.id], ['HDEL', P + 'scanclaims', b.id], ['HDEL', LINE, b.id], ['HDEL', LORD, b.id], ['HSET', P + 'removed', b.id, JSON.stringify(card)], ['INCR', P + 'ver:index']);
+          ['HDEL', P + 'index', b.id], ['HDEL', P + 'pindex', b.id], ['HDEL', P + 'scanclaims', b.id], ['HDEL', LINE, b.id], ['HDEL', LORD, b.id], ['HSET', P + 'removed', b.id, JSON.stringify(card)], ['INCR', P + 'ver:index']);
         await trimRemoved();
-        await globalLog(me, 'site-delete', `removed the audit for ${site.businessName ? site.businessName + ' (' + site.siteId + ')' : site.siteId} from the Audits list${reason ? ` · ${reason}` : ''}`,
+        if (!isPrivate(site)) await globalLog(me, 'site-delete', `removed the audit for ${site.businessName ? site.businessName + ' (' + site.siteId + ')' : site.siteId} from the Audits list${reason ? ` · ${reason}` : ''}`,
           { siteRef: site.siteId, siteName: site.businessName || '', addedByName: site.addedByName || '', findings: f.length, reason });
         // Whoever had a stake in it should hear about it rather than find it gone.
         const tell = [...new Set([site.assignee, site.addedBy, site.completedBy].filter((e) => e && e !== me.email))];

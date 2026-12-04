@@ -3077,6 +3077,12 @@
         noteLink(a, normalizePath(u.pathname), text || clean(Array.prototype.map.call(a.querySelectorAll('img'), (i) => i.getAttribute('alt') || '').join(' ')) || clean(a.getAttribute('aria-label') || ''), isButton, u.hash);
         return;
       }
+      // An outside website is read where it is published: its own address written out in full is just a link.
+      if (ctx.outside && (sameHost || u.hostname.toLowerCase().replace(/^www\./, '') === String(ctx.host || '').toLowerCase().replace(/^www\./, ''))) {
+        internal.add(normalizePath(u.pathname)); btnTo(normalizePath(u.pathname));
+        noteLink(a, normalizePath(u.pathname), text || clean(Array.prototype.map.call(a.querySelectorAll('img'), (i) => i.getAttribute('alt') || '').join(' ')) || clean(a.getAttribute('aria-label') || ''), isButton, u.hash);
+        return;
+      }
       if (EDITOR_HOSTS.test(u.hostname) || sameHost) {
         add(a, { code: 'LINK_EDITOR_URL', severity: 'critical', category: 'Links', message: 'Link points to a Duda editor/preview domain', found: href });
         return;
@@ -4037,6 +4043,137 @@
    *   devices (default all three), shouldStop: () => bool
    * }
    */
+  // =====================================================================
+  // OUTSIDE WEBSITES (not in the agency's Duda account): the business details are read off the website
+  // itself, the footer first, then its Google business data (schema), and the two are compared.
+  // =====================================================================
+  const ADDR_RE = /(\d{1,6}\s+[A-Za-z0-9.'’#\- ]{2,60}?\b(?:Street|St|Avenue|Ave|Road|Rd|Boulevard|Blvd|Drive|Dr|Lane|Ln|Way|Court|Ct|Highway|Hwy|Parkway|Pkwy|Place|Pl|Circle|Cir|Trail|Trl|Pike|Loop|Square|Sq|Terrace|Ter|Plaza|Center|Ctr)\b\.?(?:[\s,]+(?:Suite|Ste|Unit|Bldg|Building|#)\.?\s*[\w-]+)?)[\s,]+([A-Za-z][A-Za-z .'’-]{1,40}?),?\s+([A-Z]{2})\.?\s+(\d{5})(?:-\d{4})?\b/;
+  const TOWN_RE = /\b([A-Z][A-Za-z .'’-]{1,40}?),\s*([A-Z]{2})\.?\s+(\d{5})(?:-\d{4})?\b/;
+  const BIZ_SCHEMA = /(^|[/:])(LocalBusiness|Organization|Corporation|AutomotiveBusiness|Auto[A-Z][A-Za-z]*|MotorcycleDealer|MotorcycleRepair|GasStation|ProfessionalService|HomeAndConstructionBusiness|[A-Z][A-Za-z]*(?:Store|Shop|Service|Business|Contractor|Dealer|Repair|Wash|Center|Clinic|Agency|Company))$/;
+  /** The footer of a page: the last footer-like block (themes nest several; the outermost wins). */
+  function footerOf(doc) {
+    const sel = 'footer, [role="contentinfo"], #footer, .footer, #colophon, .site-footer, [id*="footer" i], [class*="footer" i], .dmFooterContainer, #dmFooter';
+    let cand = [];
+    try { cand = Array.prototype.slice.call(doc.querySelectorAll(sel)); } catch (e) { cand = Array.prototype.slice.call(doc.querySelectorAll('footer, [role="contentinfo"], #footer, .footer')); }
+    cand = cand.filter((el) => !cand.some((o) => o !== el && o.contains(el)) && clean(el.textContent).length > 10);
+    return cand.length ? cand[cand.length - 1] : null;
+  }
+  /** Name, phones, emails, an address and social accounts read from one part of a page. */
+  function readContactBits(root, base) {
+    const out = { name: '', phones: [], emails: [], address: null, socials: {} };
+    if (!root) return out;
+    const text = clean((root.innerText !== undefined && root.innerText) || root.textContent || '');
+    const addP = (raw) => { const d = normPhone(raw); if (d.length === 10 && !out.phones.includes(d)) out.phones.push(d); };
+    const addE = (raw) => { const e = String(raw || '').toLowerCase().trim(); if (/^[^@\s]+@[^@\s]+\.[a-z]{2,}$/.test(e) && !out.emails.includes(e)) out.emails.push(e); };
+    Array.prototype.forEach.call(root.querySelectorAll('a[href]'), (a) => {
+      const h = a.getAttribute('href') || '';
+      if (/^tel:/i.test(h)) addP(h.slice(4));
+      else if (/^mailto:/i.test(h)) addE(decodeURIComponent(h.slice(7).split('?')[0]));
+      else {
+        let u = ''; try { u = new URL(h, base || 'https://x.invalid/').href; } catch (e) { return; }
+        const net = socialNetOf(u);
+        if (net && !/\/(sharer|share|intent|dialog)\b|sharer\.php/i.test(u)) { (out.socials[net] = out.socials[net] || []); if (!out.socials[net].includes(u)) out.socials[net].push(u); }
+      }
+    });
+    (text.match(PHONE_RE) || []).forEach(addP);
+    (text.match(EMAIL_RE) || []).forEach(addE);
+    const am = text.match(ADDR_RE);
+    if (am) out.address = { street: clean(am[1]).replace(/,$/, ''), city: clean(am[2]), region: am[3], zip: am[4] };
+    else { const tm = text.match(TOWN_RE); if (tm) out.address = { street: '', city: clean(tm[1]), region: tm[2], zip: tm[3] }; }
+    // "© 2025 Velvet Auto Care. All rights reserved." / "Copyright 2025 | Velvet Auto Care LLC"
+    const cm = text.match(/(?:©|&copy;|\(c\)|copyright)\s*(?:\d{4}(?:\s*[-–]\s*\d{4})?)?\s*[|,:\-–—]?\s*(?:by\s+)?([A-Z0-9][^.|•·\n]{1,70}?)(?=\s*(?:[.|•·]|all rights|–|—| - |powered|designed|website by|site by|$))/i);
+    if (cm) { const n = clean(cm[1]).replace(/\s*\d{4}$/, '').replace(/[,;:]+$/, ''); if (n && !/^(all rights|copyright|\d+)$/i.test(n) && /[a-z]{2}/i.test(n)) out.name = n; }
+    return out;
+  }
+  /** The business entries in a page's JSON-LD (including @graph): name, phone, email, address, sameAs. */
+  function schemaBusiness(doc) {
+    const found = [];
+    const walk = (o, depth) => {
+      if (!o || typeof o !== 'object' || depth > 6) return;
+      if (Array.isArray(o)) { o.forEach((x) => walk(x, depth + 1)); return; }
+      if ([].concat(o['@type'] || []).some((t) => BIZ_SCHEMA.test(String(t)))) found.push(o);
+      if (o['@graph']) walk(o['@graph'], depth + 1);
+    };
+    Array.prototype.forEach.call(doc.querySelectorAll('script[type="application/ld+json"]'), (sc) => { try { walk(JSON.parse(sc.textContent), 0); } catch (e) { /* a broken block is the schema check's to report */ } });
+    // The richest entry (a LocalBusiness with a phone beats a bare Organization with a logo).
+    const score = (o) => (o.telephone ? 3 : 0) + (o.address ? 3 : 0) + (o.email ? 1 : 0) + (o.name ? 1 : 0) + (/LocalBusiness|Auto|Store|Service|Business/.test([].concat(o['@type'] || []).join(' ')) ? 1 : 0);
+    const best = found.sort((a, b) => score(b) - score(a))[0];
+    if (!best) return null;
+    const out = { name: clean(best.name || ''), phones: [], emails: [], address: null, socials: {}, type: [].concat(best['@type'] || []).join(', ') };
+    [].concat(best.telephone || []).forEach((t) => { const d = normPhone(t); if (d.length === 10 && !out.phones.includes(d)) out.phones.push(d); });
+    [].concat(best.email || []).forEach((e) => { const x = String(e || '').replace(/^mailto:/i, '').toLowerCase().trim(); if (x && !out.emails.includes(x)) out.emails.push(x); });
+    const ad = [].concat(best.address || [])[0];
+    if (ad) { const a = normAddress(typeof ad === 'string' ? ad : ad); if (a && (a.street || a.city || a.zip)) out.address = { street: clean(a.street), city: clean(a.city), region: clean(a.region), zip: String(a.zip || '').slice(0, 5) }; }
+    [].concat(best.sameAs || []).forEach((u) => { const net = socialNetOf(String(u)); if (net) { (out.socials[net] = out.socials[net] || []).push(String(u)); } });
+    return out;
+  }
+  /**
+   * What a page says about the business it belongs to, by where it says it: the footer, the Google
+   * business data (schema), and the rest of the page (header, contact blocks). pageUrl resolves links.
+   */
+  function detectBusiness(doc, pageUrl) {
+    const foot = footerOf(doc);
+    const og = doc.querySelector('meta[property="og:site_name"]');
+    const whole = readContactBits(doc.body || doc.documentElement, pageUrl);
+    return {
+      footer: foot ? readContactBits(foot, pageUrl) : null,
+      schema: schemaBusiness(doc),
+      page: Object.assign(whole, { name: clean(og ? og.getAttribute('content') : '') || clean(String(doc.title || '').split(/\s[|–—-]\s/).pop()) }),
+    };
+  }
+  const sameAddr = (a, b) => !!a && !!b && (a.zip && b.zip ? a.zip === b.zip : true) && (!a.street || !b.street || compact(a.street).replace(/(street|st|avenue|ave|road|rd|boulevard|blvd|drive|dr|suite|ste)/g, '') === compact(b.street).replace(/(street|st|avenue|ave|road|rd|boulevard|blvd|drive|dr|suite|ste)/g, '')) && (!a.city || !b.city || compact(a.city) === compact(b.city));
+  const fmtAddr = (a) => (a ? [a.street, [a.city, [a.region, a.zip].filter(Boolean).join(' ')].filter(Boolean).join(', ')].filter(Boolean).join(', ') : '');
+  /**
+   * One set of business details from what the pages say: the FOOTER first, then the schema, then the
+   * rest of the page for anything still missing (the contact page's details count as page details).
+   * Where the footer and the schema disagree, the footer's value is kept and the disagreement listed,
+   * so a person can pick and the scan reports the schema as different.
+   * Returns { name, phones, emails, address, socials, from: {field: 'footer'|'schema'|'page'}, conflicts: [{ field, footer, schema }] }
+   */
+  function mergeDetected(dets) {
+    dets = [].concat(dets || []).filter(Boolean);
+    const pick = (k) => dets.map((d) => d[k]).filter(Boolean);
+    const foot = pick('footer'); const sch = pick('schema'); const pg = pick('page');
+    const out = { name: '', phones: [], emails: [], address: null, socials: {}, from: {}, conflicts: [] };
+    const firstName = (list) => (list.find((x) => x.name) || {}).name || '';
+    const fName = firstName(foot), sName = firstName(sch), pName = firstName(pg);
+    out.name = fName || sName || pName; out.from.name = fName ? 'footer' : sName ? 'schema' : pName ? 'page' : '';
+    if (fName && sName && compact(fName).replace(/(llc|inc|co|ltd|corp|company)$/, '') !== compact(sName).replace(/(llc|inc|co|ltd|corp|company)$/, '') && !compact(fName).includes(compact(sName)) && !compact(sName).includes(compact(fName))) out.conflicts.push({ field: 'name', footer: fName, schema: sName });
+    const list = (k, fmt) => {
+      const f = [...new Set([].concat(...foot.map((x) => x[k] || [])))];
+      const sc = [...new Set([].concat(...sch.map((x) => x[k] || [])))];
+      const p = [...new Set([].concat(...pg.map((x) => x[k] || [])))];
+      out[k] = f.length ? f.slice() : sc.length ? sc.slice() : p.slice(0, 2);
+      out.from[k] = f.length ? 'footer' : sc.length ? 'schema' : p.length ? 'page' : '';
+      const odd = f.length ? sc.filter((x) => !f.includes(x)) : [];
+      if (odd.length) out.conflicts.push({ field: k, footer: f.map(fmt).join(', '), schema: odd.map(fmt).join(', ') });
+    };
+    list('phones', fmtPhone); list('emails', (x) => x);
+    const fA = (foot.find((x) => x.address) || {}).address, sA = (sch.find((x) => x.address) || {}).address, pA = (pg.find((x) => x.address) || {}).address;
+    out.address = fA || sA || pA || null; out.from.address = fA ? 'footer' : sA ? 'schema' : pA ? 'page' : '';
+    if (fA && sA && !sameAddr(fA, sA)) out.conflicts.push({ field: 'address', footer: fmtAddr(fA), schema: fmtAddr(sA) });
+    // Social accounts: the footer's per network, then the schema's for networks the footer has none of.
+    const nets = (arr) => { const o = {}; arr.forEach((x) => Object.keys(x.socials || {}).forEach((n) => { o[n] = [...new Set((o[n] || []).concat(x.socials[n]))]; })); return o; };
+    const fS = nets(foot), sS = nets(sch), pS = nets(pg);
+    [...new Set([...Object.keys(fS), ...Object.keys(sS), ...Object.keys(pS)])].forEach((n) => {
+      out.socials[n] = fS[n] || sS[n] || pS[n];
+      if (fS[n] && sS[n]) {
+        const fh = fS[n].map((u) => socialHandle(n, u).toLowerCase()); const odd = sS[n].filter((u) => !fh.includes(socialHandle(n, u).toLowerCase()));
+        if (odd.length) out.conflicts.push({ field: 'social:' + n, footer: fS[n].join(', '), schema: odd.join(', ') });
+      }
+    });
+    return out;
+  }
+  /** The business details of an outside website in the shape buildTruth reads (Duda's content library). */
+  function outsideApi(biz, domain) {
+    biz = biz || {};
+    const social = {}; Object.keys(biz.socials || {}).forEach((n) => { if ((biz.socials[n] || []).length) social[n] = biz.socials[n]; });
+    return {
+      site: { site_domain: domain || '', site_business_info: { business_name: biz.name || '' } },
+      content: { business_data: { name: biz.name || '' }, location_data: { phones: (biz.phones || []).map((p) => ({ phoneNumber: p })), emails: (biz.emails || []).map((e) => ({ emailAddress: e })), address: biz.address || null, social_accounts: social } },
+    };
+  }
+
   async function runScan(opts) {
     const devices = opts.devices || DEVICES;
     const maxPages = opts.maxPages || 150;
@@ -4134,7 +4271,7 @@
             continue;
           }
           const doc = parser.parseFromString(res.html, 'text/html');
-          const r = auditDocument(doc, { device, path, pageUrl: res.url || `https://${opts.host}/site/${opts.siteId}${path === '/' ? '' : path}`, truth, siteId: opts.siteId, host: opts.host, noIndex: pagesMeta[path] && pagesMeta[path].noIndex, copy: !!opts.keepCopy && device === devices[0] });
+          const r = auditDocument(doc, { device, path, pageUrl: res.url || (opts.outside ? `https://${opts.host}${path}` : `https://${opts.host}/site/${opts.siteId}${path === '/' ? '' : path}`), truth, siteId: opts.siteId, host: opts.host, outside: !!opts.outside, noIndex: pagesMeta[path] && pagesMeta[path].noIndex, copy: !!opts.keepCopy && device === devices[0] });
           if (r.notFound) { info.notFound = true; break; }
           // A blog post: Duda says so in the page (its layout is BLOG_LAYOUT, its parts are bound to the post).
           // Its address has no /blog/ in it, but the editor opens it under /blog/<post>.
@@ -4492,6 +4629,16 @@
           try { const r = await opts.fetchFile(path); got[k] = { status: (r && r.status) || 0, text: String((r && (r.text || r.html)) || '').slice(0, 400000) }; } catch (e) { got[k] = { status: 0, text: '' }; }
         }
         got.domain = opts.fileDomain || '';
+        // No sitemap at /sitemap.xml: the one robots.txt names on this website (WordPress names
+        // /sitemap_index.xml or /wp-sitemap.xml), or, on an outside website, those usual places.
+        if (!(got.sitemap.status === 200 && /<(urlset|sitemapindex)\b/i.test(got.sitemap.text))) {
+          const own = String(got.domain || '').replace(/^www\./, '').toLowerCase();
+          const named = (String(got.robots.text || '').match(/^\s*sitemap:\s*\S+/gim) || []).map((l) => { try { const u = new URL(l.replace(/^\s*sitemap:\s*/i, '')); return u.hostname.replace(/^www\./, '').toLowerCase() === own ? u.pathname : ''; } catch (e) { return ''; } }).filter((x) => x && x !== '/sitemap.xml');
+          const tryPaths = [...new Set(named.concat(opts.outside ? ['/sitemap_index.xml', '/wp-sitemap.xml'] : []))].slice(0, 3);
+          for (const sp of tryPaths) {
+            try { const r = await opts.fetchFile(sp); const t = String((r && (r.text || r.html)) || ''); if (r && r.status === 200 && /<(urlset|sitemapindex)\b/i.test(t)) { got.sitemap = { status: 200, text: t.slice(0, 400000) }; got.sitemapPath = sp; break; } } catch (e) { /* the next */ }
+          }
+        }
         const ff = fileFindings(got, truth || {});
         ff.raw.forEach((x) => devices.forEach((d) => raw.push(Object.assign({}, x, { device: d }))));
         files = ff.info;
@@ -5404,6 +5551,6 @@
     EXEMPT_GROUPS, exemptGroupOf, exemptPath, exemptMatch, exemptRuleFor, exemptIssueRule,
     DEVICES, DEVICE_LABEL, CHECKS_VERSION, CHECK_RELEASES, checksSince, fixedSince, updatePlan, codeIn,
     buildTruth, auditDocument, runScan, extractSchema, mergeDevices, groupAcrossPages, buildFontSystem, fontFindings,
-    matchesBusiness, normPhone, fmtPhone, uniqueSelector, truthWithout, allowedFonts, allowedImages, imageKey, measureImage, graphicReason, hamming, duplicatePhotoFindings, fingerprintPhotos, stockIdOf, editorialStockFindings, stockMeasure, photosUsed, fontOf, fontBase, fontWeight, hiddenReason, placeNameFromUrl, placeIdFromUrl, socialHandle, postLink, isShareLink, isThankYouPath, textRisk, nameVariants, pageFitFindings, placeOfPath, servicesOfPath, applyPageFit, fitExcerpt, fitSource, cutoffInSource, claimedCutoff, allowKey, allowValueOf, filterAllowed, socialUrl, toCSV, fingerprint, hash, normalizePath, applyAltVerdicts, applyTextIssues, placeContext, placesIn, applyProofIssues, applyLinkVerdicts, applyPhotoVerdicts, finalPage, LEAD_WORDS,
+    matchesBusiness, normPhone, fmtPhone, uniqueSelector, truthWithout, allowedFonts, allowedImages, imageKey, measureImage, graphicReason, hamming, duplicatePhotoFindings, fingerprintPhotos, stockIdOf, editorialStockFindings, stockMeasure, photosUsed, fontOf, fontBase, fontWeight, hiddenReason, placeNameFromUrl, placeIdFromUrl, socialHandle, postLink, isShareLink, isThankYouPath, textRisk, nameVariants, pageFitFindings, placeOfPath, servicesOfPath, applyPageFit, fitExcerpt, fitSource, detectBusiness, mergeDetected, outsideApi, socialNetOf, cutoffInSource, claimedCutoff, allowKey, allowValueOf, filterAllowed, socialUrl, toCSV, fingerprint, hash, normalizePath, applyAltVerdicts, applyTextIssues, placeContext, placesIn, applyProofIssues, applyLinkVerdicts, applyPhotoVerdicts, finalPage, LEAD_WORDS,
   };
 })(typeof window !== 'undefined' ? window : globalThis);
