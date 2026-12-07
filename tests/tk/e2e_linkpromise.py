@@ -116,10 +116,10 @@ try:
         sent = '\n'.join(l.split(' | ')[1] for l in SEEN['links'])
         has = lambda code, txt: [f for f in LF if f['code'] == code and txt in (f.get('found') or '')]
         anyfor = lambda txt: [f for f in LF if txt in (f.get('found') or '')]
-        # Kept as they are (not even asked about): packages, brand, vehicle, a section that is there.
-        check('PPF packages' not in sent and not anyfor('"PPF packages"'), '#1426: "PPF packages" opening the PPF page that shows packages: no item, not asked')
-        check('STEK film options' not in sent and 'LLumar film details' not in sent and not anyfor('STEK film options') and not anyfor('LLumar film details'), '#1427/#1495/#1497: STEK and LLumar links keep their brand pages (no town page, no item)')
-        check('Porsche PPF packages' not in sent and not anyfor('Porsche PPF'), '#1494: "Porsche PPF packages" keeps the Porsche page')
+        # Kept as they are: packages, brand, vehicle (the AI reads them, 244), a section that is there (not asked).
+        check('PPF packages' in sent and not anyfor('"PPF packages"'), '#1426: "PPF packages" opening the PPF page that shows packages: read by the AI (every link is, 244), no item')
+        check(not anyfor('STEK film options') and not anyfor('LLumar film details'), '#1427/#1495/#1497: STEK and LLumar links keep their brand pages (no town page, no item)')
+        check(not anyfor('Porsche PPF'), '#1494: "Porsche PPF packages" keeps the Porsche page')
         check('VIEW PACKAGES' not in sent and not anyfor('VIEW PACKAGES'), '#1429: "VIEW PACKAGES" scrolling to its packages section: no item, never /services-overview')
         check(not any('/services-overview' in (f.get('expected') or '') for f in LF), '…and /services-overview is suggested nowhere')
         # The AI calls them wrong; the app keeps them because the link's own words name the page's service.
@@ -130,7 +130,7 @@ try:
         check(len(town) == 1 and 'paint protection film Voorhees' in town[0]['found'] and town[0]['severity'] == 'info' and town[0]['expected'].startswith('Optional') and '/service/paint-protection-film-in-voorhees-nj' in town[0]['expected'], '#1493: only the link whose words name Voorhees gets the Voorhees page, as an optional Info idea')
         check(not has('LINK_WRONG_PAGE', 'paint protection film Voorhees'), '…not a wrong-page item')
         # Redirects
-        check('/about-carpro-coatings (redirects to /about-CARPRO-ceramic-coatings)' in sent or 'CQuartz' not in sent, '#1457: the AI (if asked) sees where the redirect lands')
+        check(any('CQuartz' in l and '/about-carpro-coatings (redirects to /about-CARPRO-ceramic-coatings)' in l for l in SEEN['links']) or 'CQuartz' not in sent, '#1457: the AI (if asked) sees where the redirect lands')
         check(not has('LINK_WRONG_PAGE', 'CQuartz') and not any('exist' in (f.get('message') or '') for f in anyfor('CQuartz')), '#1457: the redirected CARPRO link is not "wrong" or "non-existent"')
         check(any('aftercare tips' in l and '(redirects to /coating-care-guide)' in l for l in SEEN['links']), 'the AI is shown where a redirected link lands')
         via = has('LINK_VIA_REDIRECT', 'aftercare tips')
@@ -145,7 +145,7 @@ try:
         check([f for f in LF if f['code'] == 'LINK_BROKEN_INTERNAL' and '/old-page' in (f.get('found') or '')], 'a link to a page that does not exist is still a broken link')
         check('PROMISE' in SEEN.get('system', '') and 'redirects to' in SEEN.get('system', ''), 'the AI is told to judge links by their promise, sections and redirects')
         # #2256: a town in the destination's SEO title is not a wrong page, and a "fix" equal to the page is refused.
-        check('machinery' not in sent and not anyfor('"machinery"'), '#2256: "machinery" opening the industrial coatings page (its heading and copy are about machinery): no item, not asked')
+        check('machinery' in sent and not anyfor('"machinery"'), '#2256: "machinery" opening the industrial coatings page (its heading and copy are about machinery): read by the AI, but a not-very-sure answer does not overrule the match (no item)')
         check(any('farm gear' in l and 'says: ' in l and 'Protective ceramic coatings for heavy machinery' in l for l in SEEN['links']), 'the AI reads the destination\'s copy, not only its SEO title')
         check(not anyfor('"farm gear"'), 'an AI answer whose "fix" is the page the link already opens is refused (no item)')
         check(not any((f.get('found') or '').split(' \u2192 ')[-1].split(' (')[0] == (f.get('expected') or '').replace('Should open ', '').split(' (')[0] for f in LF if f['code'] == 'LINK_WRONG_PAGE'), 'no wrong-page item suggests the page it already opens')

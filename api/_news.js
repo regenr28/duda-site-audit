@@ -4,6 +4,18 @@
 
 export const NEWS = [
   {
+    id: '2026-12-08-ai-every-link', date: '2026-12-08', audience: 'all', tag: 'AI',
+    title: 'The AI now reads every button and link',
+    what: 'Every internal link and button is read by the AI for whether it opens the page it promises: none are passed because their words seem to match, and there is no limit of 150 any more. Links to other websites are read too, for addresses a visitor should never land on: a website builder\u2019s editor or preview, a staging or draft copy, a local address or a placeholder. Each one is a new Links item (for example <b>Link opens a staging or draft copy of a website instead of a live page</b>): critical when the AI is sure, For clarification when it is not.',
+    where: ['An audit \u2192 <b>Apply check updates</b> (or <b>Rescan</b>) with the AI on \u2192 the Links items.', 'The scan summary \u2192 AI: how many links and addresses were read.'],
+  },
+  {
+    id: '2026-12-08-myduda-links', date: '2026-12-08', audience: 'all', tag: 'Checks',
+    title: 'Links to my.duda.co are now caught',
+    what: 'A link to the website on Duda\u2019s own editor address (<b>my.duda.co</b>) was not known as an editor link, so a \u201cGet a quote\u201d button going to a draft preview passed. It is now a critical <b>Link points to a Duda editor/preview domain</b>, like links to the white-label editor. Any link copied from the editor\u2019s preview (\u201cnee=true\u201d, \u201cshowOriginal=true\u201d, \u201cdm_try_mode\u201d in its address) is reported too.',
+    where: ['An audit \u2192 <b>Apply check updates</b> (or <b>Rescan</b>) \u2192 the Links items.'],
+  },
+  {
     id: '2026-12-04-outside-websites', date: '2026-12-04', audience: 'all', tag: 'Audits',
     title: 'Audit websites outside our Duda (WordPress and others)',
     what: 'Paste a website\u2019s address in <b>+ New \u2192 New audit</b>. With no Duda Business Info to compare with, the scan reads the business details off the website itself: the footer first, then its schema, and flags where they disagree. Its pages come from its sitemap and are read as visitors see them; every page is then checked against those details. Check, edit or add to the details on the audit\u2019s <b>Profile</b>.',

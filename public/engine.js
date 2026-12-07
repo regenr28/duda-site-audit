@@ -749,6 +749,26 @@
         'Pages with long blogs are checked against their own text too (before, a website with hundreds of posts could leave a page out of that check). When a page\u2019s text cannot be checked, its items stay as they are and nothing new is reported for it',
       ],
     },
+    {
+      v: 66,
+      date: '2026-12-08',
+      title: 'Links to Duda\u2019s own editor address (my.duda.co) are found',
+      scope: { adds: ['LINK_EDITOR_URL'] },
+      items: [
+        'A link to the website on Duda\u2019s own editor address (my.duda.co, the address the editor opens on for members who chose \u201cDuda\u201d) was not known as an editor link: a \u201cGet a quote\u201d button going to https://my.duda.co/site/\u2026/contact?preview=true\u2026 passed. It is now a critical \u201cLink points to a Duda editor/preview domain\u201d, like the white-label editor\u2019s',
+        'Any link that carries the editor preview\u2019s settings (\u201cnee=true\u201d, \u201cshowOriginal=true\u201d, \u201cdm_checkSync\u201d, \u201cdm_try_mode\u201d) is reported too, whatever address it is on',
+      ],
+    },
+    {
+      v: 67,
+      date: '2026-12-08',
+      title: 'The AI reads every button and link, and spots draft or test addresses',
+      scope: { adds: ['LINK_WRONG_PAGE', 'LINK_DRAFT_URL'], ai: true },
+      items: [
+        'Every internal link and button is now read by the AI for whether it opens the page it promises. Before, links whose words seemed to match their page were passed by simple rules (a \u201cWindow Tint\u201d link opening a PPF page that mentions tint in passing was one), and only the first 150 were read. Now every one is read, with no limit; when the rules see the words match the page, only a very sure answer from the AI overrules them. Each link is remembered, so a rescan asks only about links that changed',
+        'Every link to another website is read too, for addresses a visitor should never land on: a website builder\u2019s editor or preview, a staging or draft copy (staging., dev., *.vercel.app, *.wixsite.com\u2026), a local address (localhost) or a placeholder (example.com). A sure answer is critical; a less sure one is a warning For clarification. The rules still catch Duda\u2019s own editor addresses on their own',
+      ],
+    },
   ];
   const CHECKS_VERSION = CHECK_RELEASES[CHECK_RELEASES.length - 1].v;
   /** Releases of the check list newer than the one a scan ran with. Scans older than this feature count as v1. */
@@ -791,7 +811,12 @@
     'customs custom clean cleaning protection film paint glass wrap wraps performance diesel transmission brake brakes ' +
     'oil lube tech technology fleet vehicle vehicles').split(' '));
 
-  const EDITOR_HOSTS = /(^|\.)(responsivesiteeditor\.com|multiscreensite\.com|dudaone\.com|dudamobile\.com|mobilesitesonline\.com|dudasites\.com)$/i;
+  // Duda's editor and preview addresses: the white-label editor, Duda's own (my.duda.co, the address the
+  // editor opens on for members who pick "Duda") and the preview hosts.
+  const EDITOR_HOSTS = /(^|\.)(responsivesiteeditor\.com|multiscreensite\.com|dudaone\.com|dudamobile\.com|mobilesitesonline\.com|dudasites\.com)$|^(my|editor|app)\.duda\.co$/i;
+  // The settings a link copied from the editor's preview carries ("?preview=true&nee=true&showOriginal=true
+  // &dm_checkSync=1&dm_try_mode=true"): a preview link on whatever address it was copied from.
+  const PREVIEW_QUERY = /[?&](dm_try_mode|dm_checkSync|showOriginal|nee)=/i;
 
   // The words a menu or slider control has on it, and the places those controls live. Used to tell
   // "Get a quote, and nothing happens" from "the X that closes the menu", which has no link by design.
@@ -2940,7 +2965,7 @@
       if (where === 'Head / Meta') return;
       // Menus are a list of page names; a header or footer only counts when it is a button.
       if ((where === 'Header' || where === 'Footer' || where === 'Side panel') && !isButton) return;
-      if (!label || label.length > 80 || linkRows.size >= 150) return;
+      if (!label || label.length > 80 || linkRows.size >= 1000) return;
       const sp = splitPhrase(a, label);
       const el = sp ? sp.first : a;
       const text = sp && sp.text.length <= 120 ? sp.text : label;
@@ -3087,6 +3112,12 @@
         add(a, { code: 'LINK_EDITOR_URL', severity: 'critical', category: 'Links', message: 'Link points to a Duda editor/preview domain', found: href });
         return;
       }
+      // Copied from the editor's preview, on any other address (an editor we do not know yet, or the
+      // live domain with the preview's settings): visitors land on a draft, a login, or Duda's settings.
+      if (PREVIEW_QUERY.test(u.search)) {
+        add(a, { code: 'LINK_EDITOR_URL', severity: 'critical', category: 'Links', message: 'Link was copied from the Duda editor\u2019s preview (it carries the preview\u2019s settings) instead of the live page', found: href });
+        return;
+      }
       const hostNoWww = u.hostname.toLowerCase().replace(/^www\./, '');
       if (truth.domain && hostNoWww === truth.domain.replace(/^www\./, '')) {
         internal.add(normalizePath(u.pathname)); btnTo(normalizePath(u.pathname));
@@ -3105,7 +3136,7 @@
         }
         if (text) creditCheck(a, text);
       }
-      if (!external.has(u.href)) external.set(u.href, { el: a });
+      if (!external.has(u.href)) external.set(u.href, { el: a, text: cut(text || clean(a.getAttribute('aria-label') || a.getAttribute('title') || '') || clean(Array.prototype.map.call(a.querySelectorAll('img'), (i) => i.getAttribute('alt') || '').join(' ')), 100), button: !!isButton });
       if (!text && !a.getAttribute('aria-label') && !a.querySelector('img[alt]:not([alt=""])') && !isAgencyBadge(a)) add(a, { code: 'LINK_NO_TEXT', severity: 'info', category: 'Accessibility', message: 'Link has no readable text or aria-label', found: href });
     });
 
@@ -3281,7 +3312,7 @@
       internal: Array.from(internal),
       links: Array.from(linkRows.values()).map((x) => ({ text: x.text, to: x.to, button: x.button, context: x.context, near: x.near, selector: uniqueSelector(x.el), location: locationOf(x.el), hiddenBy: hiddenReason(x.el, device) || '',
         ...(x.frag ? { frag: x.frag } : {}), ...(x.anchor ? { anchor: x.anchor } : {}), ...(x.parts ? { parts: x.parts, part: x.part } : {}) })),
-      external: Array.from(external.keys()).map((url) => ({ url, selector: uniqueSelector(external.get(url).el), location: locationOf(external.get(url).el), hiddenBy: hiddenReason(external.get(url).el, device) || '' })),
+      external: Array.from(external.keys()).map((url) => ({ url, text: external.get(url).text || '', button: !!external.get(url).button, selector: uniqueSelector(external.get(url).el), location: locationOf(external.get(url).el), hiddenBy: hiddenReason(external.get(url).el, device) || '' })),
       images: Array.from(images.keys()).map((url) => ({ url, selector: uniqueSelector(images.get(url).el), location: locationOf(images.get(url).el), hiddenBy: hiddenReason(images.get(url).el, device) || '' })),
       alts: altList,
       textIndex: textIndex.map((x) => {
@@ -4195,6 +4226,7 @@
     const photoRows = [];
     const altMap = new Map();
     const textIdx = [];
+    const outMap = new Map();     // every address on another website that a page links to, once, with the pages it is on (for the AI's read of draft, editor and test addresses)
     const linkMap = new Map();    // the internal links a visitor reads, once per wording + destination + section
     const proseIdx = [];          // whole paragraphs (links included), for proofreading
     const fontRows = [];          // every piece of text on the website, with the typeface it ends up in
@@ -4292,6 +4324,12 @@
           r.findings.forEach((f) => raw.push(f));
           r.internal.forEach((p) => { if (!queued.has(p)) enqueue(p, path); (pageInfo[p] || {}).linkedFrom = (pageInfo[p] || {}).linkedFrom || { path, device }; });
           r.external.forEach((x) => { if (!external.has(x.url)) external.set(x.url, Object.assign({ path, device }, x)); });
+          if (device === devices[0]) r.external.forEach((x) => {
+            let m = outMap.get(x.url);
+            if (!m) { if (outMap.size >= 5000) return; m = { url: x.url, text: x.text || '', button: !!x.button, selector: x.selector, location: x.location, hiddenBy: x.hiddenBy || '', pages: [] }; outMap.set(x.url, m); }
+            if (!m.text && x.text) m.text = x.text;
+            if (!m.pages.includes(path) && m.pages.length < 40) m.pages.push(path);
+          });
           r.images.forEach((x) => { if (!images.has(x.url)) images.set(x.url, Object.assign({ path, device }, x)); });
           // Every occurrence, not one per address: counting how many places use a photo is the point.
           // Desktop only — the same hero read three times over is one place, not three.
@@ -4314,7 +4352,7 @@
           if (device === devices[0]) (r.links || []).forEach((x) => {
             const k = [x.text.toLowerCase(), x.to, (x.frag || '').toLowerCase(), x.context.toLowerCase(), x.anchor ? path : ''].join('|');
             let m = linkMap.get(k);
-            if (!m) { if (linkMap.size >= 600) return; m = Object.assign({ pages: [] }, x); linkMap.set(k, m); }
+            if (!m) { if (linkMap.size >= 5000) return; m = Object.assign({ pages: [] }, x); linkMap.set(k, m); }
             if (!m.pages.includes(path)) m.pages.push(path);
           });
           if (r.fonts) {
@@ -4659,6 +4697,9 @@
       retired: Object.values(pageInfo).filter((p) => p.redirectTo).map((p) => p.path),
       pages: Object.values(pageInfo).map((p) => ({ path: p.path, ...(p.redirectTo ? { redirectTo: p.redirectTo } : {}), ...(viaOf.get(p.path) ? { via: viaOf.get(p.path).slice(0, 10) } : {}), title: p.title || '', h1: p.h1 || '', ...(p.description ? { description: String(p.description).slice(0, 320) } : {}), ...(pkgPages.has(p.path) ? { pkg: true } : {}), notFound: !!p.notFound, error: p.error || '', devices: p.devices || [], ...(p.blog ? { blog: true } : {}), ...(p.forms ? { forms: p.forms } : {}) })),
       links: Array.from(linkMap.values()),
+      // Every address on another website the pages link to, for the AI's read of draft, editor and test
+      // addresses. Not saved with the audit.
+      outLinks: Array.from(outMap.values()),
       // For the AI read of whether each page fits its address. Not saved with the audit.
       // Buttons on each page, in order (desktop). Not saved with the audit.
       buttons: Object.fromEntries(Object.values(pageInfo).filter((p) => p.buttons).map((p) => [p.path, p.buttons])),
@@ -5361,6 +5402,9 @@
     verdicts.forEach((v) => {
       const l = links[v.i];
       if (!l || v.verdict !== 'wrong_page' || Number(v.confidence) < 0.75) return;
+      // The rules see this link as opening the page its words name (its address, title, heading or copy):
+      // only a very sure answer overrules them.
+      if (l.ruleOk && Number(v.confidence) < 0.95) return;
       const where = (l.pages || []).slice().sort();
       const land = finalPage(l.to, byPath);
       // A link is never sent to the page it is already on, and a link to a section of its own page that
@@ -5411,6 +5455,34 @@
       if (!findings.some((x) => x.id === f.id)) findings.push(f);
     });
     return sortFindings(reconcileLinks(findings));
+  }
+  /**
+   * A link to another website that the AI read as a draft, an editor, a staging or test copy, or someone's
+   * own computer: visitors land on something that is not a live page. A sure answer is critical; a less
+   * sure one is a warning For clarification, to open and check.
+   */
+  const DRAFT_KIND = { editor: 'a website editor or preview', staging: 'a staging or draft copy of a website', local: 'an address on someone\u2019s own computer', test: 'a placeholder or test address' };
+  function applyAddressVerdicts(findings, outLinks, verdicts) {
+    (verdicts || []).forEach((v) => {
+      const l = (outLinks || [])[v.i];
+      if (!l || v.verdict !== 'draft' || Number(v.confidence) < 0.75) return;
+      const sure = Number(v.confidence) >= 0.9;
+      const where = (l.pages || []).slice().sort();
+      const kind = DRAFT_KIND[v.kind] || DRAFT_KIND.staging;
+      const f = {
+        code: 'LINK_DRAFT_URL', severity: sure ? 'critical' : 'warning', category: 'Links',
+        message: `${l.button ? 'Button' : 'Link'} opens ${kind} instead of a live page`,
+        found: `${l.text ? `"${l.text}" \u2192 ` : ''}${l.url}`,
+        expected: 'The live page\u2019s address',
+        path: where[0] || '/', pages: where, selector: l.selector, location: l.location,
+        visibleOn: l.hiddenBy ? [] : ['desktop'], hiddenOn: l.hiddenBy ? [`Desktop (${l.hiddenBy})`] : [],
+        ai: { verdict: 'draft', confidence: v.confidence, reason: v.reason || '', suggestion: '' },
+      };
+      if (!sure) f.clarify = true;
+      f.id = hash([f.code, l.url, where.length > 1 ? '*' : f.path].join('|'));
+      if (!findings.some((x) => x.id === f.id)) findings.push(f);
+    });
+    return sortFindings(findings);
   }
   /**
    * One answer per link: when the AI found a link opens the wrong page (or reaches it through a
@@ -5551,6 +5623,6 @@
     EXEMPT_GROUPS, exemptGroupOf, exemptPath, exemptMatch, exemptRuleFor, exemptIssueRule,
     DEVICES, DEVICE_LABEL, CHECKS_VERSION, CHECK_RELEASES, checksSince, fixedSince, updatePlan, codeIn,
     buildTruth, auditDocument, runScan, extractSchema, mergeDevices, groupAcrossPages, buildFontSystem, fontFindings,
-    matchesBusiness, normPhone, fmtPhone, uniqueSelector, truthWithout, allowedFonts, allowedImages, imageKey, measureImage, graphicReason, hamming, duplicatePhotoFindings, fingerprintPhotos, stockIdOf, editorialStockFindings, stockMeasure, photosUsed, fontOf, fontBase, fontWeight, hiddenReason, placeNameFromUrl, placeIdFromUrl, socialHandle, postLink, isShareLink, isThankYouPath, textRisk, nameVariants, pageFitFindings, placeOfPath, servicesOfPath, applyPageFit, fitExcerpt, fitSource, detectBusiness, mergeDetected, outsideApi, socialNetOf, cutoffInSource, claimedCutoff, allowKey, allowValueOf, filterAllowed, socialUrl, toCSV, fingerprint, hash, normalizePath, applyAltVerdicts, applyTextIssues, placeContext, placesIn, applyProofIssues, applyLinkVerdicts, applyPhotoVerdicts, finalPage, LEAD_WORDS,
+    matchesBusiness, normPhone, fmtPhone, uniqueSelector, truthWithout, allowedFonts, allowedImages, imageKey, measureImage, graphicReason, hamming, duplicatePhotoFindings, fingerprintPhotos, stockIdOf, editorialStockFindings, stockMeasure, photosUsed, fontOf, fontBase, fontWeight, hiddenReason, placeNameFromUrl, placeIdFromUrl, socialHandle, postLink, isShareLink, isThankYouPath, textRisk, nameVariants, pageFitFindings, placeOfPath, servicesOfPath, applyPageFit, fitExcerpt, fitSource, detectBusiness, mergeDetected, outsideApi, socialNetOf, cutoffInSource, claimedCutoff, allowKey, allowValueOf, filterAllowed, socialUrl, toCSV, fingerprint, hash, normalizePath, applyAltVerdicts, applyTextIssues, placeContext, placesIn, applyProofIssues, applyLinkVerdicts, applyAddressVerdicts, applyPhotoVerdicts, finalPage, LEAD_WORDS,
   };
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -203,8 +203,8 @@ for (const c of CASES) {
   const keep = { code: 'PLACEHOLDER', severity: 'critical', category: 'Content', selector: '#x', path: '/x', pages: ['/x'], found: 'Lorem ipsum', id: 'keep1' };
   const out = A.applyPageFit([keep], [pg], [{ i: 0, type: 'wrong_service', part: 'body', quote: 'keep your paint glossy for years', confidence: 0.9, reason: 'The copy describes ceramic coating, not window tint', suggestion: '' }], {});
   check(out.some((f) => f.id === 'keep1') && out.some((f) => f.code === 'AI_PAGE_TOPIC' && f.severity === 'warning'), 'a wrong-service answer and existing items are handled exactly as before', out.map((f) => f.code));
-  const rel = A.CHECK_RELEASES[A.CHECK_RELEASES.length - 1];
-  check(rel.v === A.CHECKS_VERSION && rel.fixes.includes('AI_PAGE_NOTE') && rel.scope.ai && !rel.scope.adds, 'a check release closes old false notes as the app’s mistake on the next scan, and adds no new check');
+  const rel = A.CHECK_RELEASES.find((r) => r.v === 65);
+  check(rel && rel.v <= A.CHECKS_VERSION && rel.fixes.includes('AI_PAGE_NOTE') && rel.scope.ai && !rel.scope.adds, 'a check release closes old false notes as the app’s mistake on the next scan, and adds no new check');
   check(A.fixedSince(rel.v - 1).has('AI_PAGE_NOTE') && !A.fixedSince(rel.v - 1).has('TEXT_INCOMPLETE'), '…only notes; proofreading’s unfinished-text items are not part of it');
 }
 console.log(ok ? 'ALL PASS' : 'SOME FAILED'); process.exit(ok ? 0 : 1);

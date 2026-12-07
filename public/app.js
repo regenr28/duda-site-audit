@@ -7776,7 +7776,7 @@
         const used = [...new Set([].concat((aiAlt && aiAlt.used) || [], (aiText && aiText.used) || [], (aiMore && aiMore.used) || []))];
         const paused = (aiText && aiText.paused) || (aiAlt && aiAlt.paused) || null;
         aiSummary = Object.assign({}, aiAlt || { checked: 0, cached: 0, flagged: 0, softened: 0 }, { text: aiText, aliases: used.join(', '), paused },
-          aiMore && !aiMore.skipped ? { proof: aiMore.proof, links: aiMore.links, fit: aiMore.fit || null } : {});
+          aiMore && !aiMore.skipped ? { proof: aiMore.proof, links: aiMore.links, addresses: aiMore.addresses || null, fit: aiMore.fit || null } : {});
         const pend = [].concat(pendingFindings('alt', (aiAlt && aiAlt.pending) || [], paused), pendingFindings('text', (aiText && aiText.pending) || [], paused));
         aiSummary.pendingItems = pend.length;
         res.findings.push(...pend);
@@ -7941,6 +7941,23 @@
   const GENERIC_LINK = /^(read|learn|see|view|find out|discover|explore|click|tap)?\s*(more|here|details|info|information|all|now|this)?[\s!.›»→>-]*$|^(go|more|details|continue|next)$/i;
   const STOP_LINK = new Set(['the', 'and', 'our', 'your', 'a', 'an', 'of', 'to', 'for', 'in', 'on', 'at', 'with', 'us', 'we', 'more', 'about', 'page', 'view', 'see', 'learn', 'read', 'services', 'service']);
   const linkWords = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').split(' ').filter((w) => w.length > 2 && !STOP_LINK.has(w));
+  /**
+   * Every internal link and button goes to the AI: the words a link shows are not proof it opens the right
+   * page (“Window Tint” opening a PPF page that mentions tint in passing used to pass on its own). Only
+   * links the AI cannot judge are left out: no words, a page that is not there (already a broken-link
+   * item), or a section that is not on the page (its own item).
+   */
+  function linkCanBeJudged(l, dest) {
+    if (!l.text || !l.to) return false;
+    if (dest && dest.notFound) return false;
+    if (l.anchor && !l.anchor.found) return false;
+    return true;
+  }
+  /**
+   * Do the simple rules already see this link as opening the page its words name? Such a link still goes
+   * to the AI, but its answer has to be very sure to overrule them (see applyLinkVerdicts): a link whose
+   * words name the page it opens is right, and the page itself being wrong is the page check's item.
+   */
   function linkNeedsJudging(l, dest, destText) {
     if (!l.text || !l.to) return false;
     if (dest && dest.notFound) return false; // already a broken-link item
@@ -8082,14 +8099,21 @@
       const land = A.finalPage(l.to, byPath);
       const dest = byPath.get(land);
       const fitOf = fitBy.get(land);
+      if (!linkCanBeJudged(l, dest)) return;
       const destText = fitOf ? [].concat(fitOf.h1 || []).join(' ') + ' ' + String(fitOf.excerpt || '').slice(0, 1500) : '';
-      if (linkItems.length >= 150 || !linkNeedsJudging(l, dest, destText)) return;
+      const plain = !linkNeedsJudging(l, dest, destText);
+      // A button to a section of its own page whose words that section gives: nothing for the AI to add.
+      if (plain && l.anchor) return;
+      if (plain) l.ruleOk = true; else delete l.ruleOk;
       linkItems.push({ i, text: l.text, context: l.context, near: l.near, from: (l.pages || [])[0] || '/', to: l.to, toTitle: (dest && dest.title) || '', toH1: (dest && dest.h1) || '', button: l.button,
         ...(land !== l.to ? { final: land } : {}), ...(l.frag ? { frag: l.frag } : {}), ...(l.anchor && l.anchor.text ? { section: l.anchor.text } : {}), ...(dest && dest.pkg ? { pkg: true } : {}), ...(fitOf && fitOf.excerpt ? { toText: String(fitOf.excerpt).replace(/\s+/g, ' ').slice(0, 400) } : {}), ...(l.parts > 1 ? { parts: l.parts } : {}),
         ...(dest && dest.notFound === false && dest.error ? { unverified: true } : {}) });
     });
+    // Every address on another website, once: does it open a draft, the editor, a staging or test copy, or
+    // someone's own computer instead of a live page? The rules catch Duda's own addresses; this is for the rest.
+    const addrItems = (res.outLinks || []).map((l, i) => ({ i, to: String(l.url || '').slice(0, 300), text: String(l.text || '').slice(0, 100), from: (l.pages || [])[0] || '/', ...(l.button ? { button: true } : {}) })).filter((x) => /^https?:\/\//i.test(x.to));
     const batches = (items, maxChars, maxItems, size) => { const out = []; let cur = [], n = 0; items.forEach((x) => { const s = size(x); if (cur.length && (n + s > maxChars || cur.length >= maxItems)) { out.push(cur); cur = []; n = 0; } cur.push(x); n += s; }); if (cur.length) out.push(cur); return out; };
-    const out = { proof: { blocks: proofItems.length, of: proofTexts.length - tooShort, flagged: 0 }, links: { checked: linkItems.length, of: (res.links || []).length, flagged: 0 }, used: [], paused: null };
+    const out = { proof: { blocks: proofItems.length, of: proofTexts.length - tooShort, flagged: 0 }, links: { checked: linkItems.length, of: (res.links || []).length, flagged: 0 }, addresses: { checked: addrItems.length, flagged: 0 }, used: [], paused: null };
     const used = new Set();
     const run = async (op, list, label, extra) => {
       const all = []; let waits = 0;
@@ -8144,6 +8168,12 @@
       const before = res.findings.length;
       res.findings = A.applyLinkVerdicts(res.findings, res.links, verdicts, res.pages);
       out.links.flagged = res.findings.length - before;
+    }
+    if (addrItems.length && !out.paused) {
+      const verdicts = await run('addresses', batches(addrItems, 99999, 60, () => 1), 'checking link addresses');
+      const before = res.findings.length;
+      res.findings = A.applyAddressVerdicts(res.findings, res.outLinks, verdicts);
+      out.addresses.flagged = res.findings.length - before;
     }
     out.used = [...used];
     return out;
@@ -11435,7 +11465,7 @@
   }
   // Checks the live read does not run (the full scan's AI proofreading, page fit and link checks): their items
   // are judged by their words on the live page, never called fixed just because the live read did not raise them.
-  const LIVE_UNCHECKED = /^(AI_|TEXT_SPELLING|TEXT_GRAMMAR|TEXT_WORD_CHOICE|TEXT_INCOMPLETE|TEXT_PUNCT|LINK_WRONG_PAGE|NAME_SPELLING|PAGE_TOPIC|PAGE_WRONG_CITY)/;
+  const LIVE_UNCHECKED = /^(AI_|TEXT_SPELLING|TEXT_GRAMMAR|TEXT_WORD_CHOICE|TEXT_INCOMPLETE|TEXT_PUNCT|LINK_WRONG_PAGE|LINK_DRAFT_URL|NAME_SPELLING|PAGE_TOPIC|PAGE_WRONG_CITY)/;
   /** Each item against the live website: 't' it is there too, 'o' it is not (fine on live), 'u' can't be told. */
   function liveResults(s, res, aiGap) {
     const keys = new Set(res.findings.map(vKey)); const out = {};
@@ -11713,6 +11743,7 @@
     if (ai.fit) bits.push(`Read ${ai.fit.pages} pages against their address: <b>${ai.fit.flagged}</b> more found by the AI`);
     if (ai.proof) bits.push(`Proofread ${ai.proof.blocks} blocks: <b>${ai.proof.flagged}</b> spelling or grammar`);
     if (ai.links) bits.push(`<b>${ai.links.flagged}</b> button${ai.links.flagged === 1 ? '' : 's'} open the wrong page`);
+    if (ai.addresses && ai.addresses.flagged) bits.push(`<b>${ai.addresses.flagged}</b> link${ai.addresses.flagged === 1 ? '' : 's'} to a draft or test address`);
     if (ai.text) bits.push(`<b>${ai.text.flagged || 0}</b> name or place`);
     bits.push(`<b>${ai.flagged || 0}</b> alt text`);
     return '✨ AI: ' + bits.join(' · ');
@@ -12444,7 +12475,7 @@
             ${sc.ai.text ? ` Business name and location: <b>${sc.ai.text.blocks}</b> blocks that mention a name, a place or contact details checked${sc.ai.text.skipped ? ` <span class="faint" title="These blocks contain no business name, place or contact detail, so there is nothing in them for this check to get wrong. They are still proofread.">(the other ${sc.ai.text.skipped} have none)</span>` : ''}${sc.ai.text.truncated ? ', the rest left for later' : ''}, <b>${sc.ai.text.flagged}</b> flagged.` : ''}
             ${sc.ai.fit ? ` Read <b>${sc.ai.fit.pages}</b> pages against their address (service, town, name): <b>${sc.ai.fit.flagged}</b> new item${sc.ai.fit.flagged === 1 ? '' : 's'}.${sc.ai.fit.cutOff ? ` ${sc.ai.fit.cutOff} answer${sc.ai.fit.cutOff === 1 ? '' : 's'} about unfinished text did not hold up against the page and ${sc.ai.fit.cutOff === 1 ? 'was' : 'were'} left out.` : ''}${sc.ai.fit.unverified ? ` ${sc.ai.fit.unverified} page${sc.ai.fit.unverified === 1 ? '' : 's'} could not be checked against ${sc.ai.fit.unverified === 1 ? 'its' : 'their'} own text (earlier items there kept as they were).` : ''}` : ''}
             ${sc.ai.proof ? ` Proofread <b>${sc.ai.proof.blocks}</b>${sc.ai.proof.of ? ` of ${sc.ai.proof.of}` : ''} blocks of text: <b>${sc.ai.proof.flagged}</b> spelling, grammar or unfinished.${sc.ai.proof.of && sc.ai.proof.blocks < sc.ai.proof.of ? ' <span class="faint">(the website is very large: see Scan notes)</span>' : ''}` : ''}
-            ${sc.ai.links ? ` Buttons and links: <b>${sc.ai.links.checked}</b> of ${sc.ai.links.of} checked for where they go${sc.ai.links.checked < sc.ai.links.of ? ' (the rest plainly match their page)' : ''}, <b>${sc.ai.links.flagged}</b> open the wrong page.` : ''}
+            ${sc.ai.links ? ` Buttons and links: <b>${sc.ai.links.checked}</b> of ${sc.ai.links.of} checked for where they go${sc.ai.links.checked < sc.ai.links.of ? ' (the rest have no words to judge, or open a page or section that is not there: those are items of their own)' : ''}, <b>${sc.ai.links.flagged}</b> open the wrong page.` : ''}${sc.ai.addresses ? ` Links to other websites: <b>${sc.ai.addresses.checked}</b> address${sc.ai.addresses.checked === 1 ? '' : 'es'} read, <b>${sc.ai.addresses.flagged}</b> open${sc.ai.addresses.flagged === 1 ? 's' : ''} a draft, editor or test address.` : ''}
             ${sc.ai.aliases && state.ai && state.ai.owner ? `<span class="faint">Answered by ${esc(sc.ai.aliases)}</span>` : ''} <a href="javascript:void 0" class="small" data-ai-status>AI Status ↗</a></div></details>
             ${sc.ai.paused && (s.findings || []).some((x) => /^AI_PENDING/.test(x.code) && x.status !== 'done' && x.status !== 'false') ? `<div class="note unk" style="margin-top:6px"><b>AI check paused</b>: the AI ran out of credits for today during this scan. The unchecked pages are listed as <b>AI check pending</b> audit items.
               ${aiResumeAt(sc.ai.paused.retryAt) ? `They resume automatically after <b>${esc(fmtWhen(aiResumeAt(sc.ai.paused.retryAt)))}</b> (in ${countdown(aiResumeAt(sc.ai.paused.retryAt))}).` : 'AI credits are available again, so they resume automatically within a minute.'}

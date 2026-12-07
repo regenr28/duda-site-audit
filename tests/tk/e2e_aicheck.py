@@ -146,8 +146,8 @@ try:
         check(not any('Gallery' in f['found'] for f in wp), 'an answer the AI is unsure of (50%) is not raised')
         sent = [x[0] for x in SEEN['links']]
         print('   links asked about:', SEEN['links'])
-        check(('Read more', 'Window Tint', '/window-tint') not in SEEN['links'], '"Read more" under Window Tint opening the window tint page is plainly right and is not asked about')
-        check('Ceramic Coating' not in sent and 'Get a quote' not in sent and 'About' not in sent and 'Window Tint' not in sent, 'links that plainly match their page (and menus) are not sent to the AI')
+        check(('Read more', 'Window Tint', '/window-tint') in SEEN['links'] and not any('Window Tint' in (f.get('snippet') or '') and 'Read more' in f['found'] for f in wp), '"Read more" under Window Tint opening the window tint page: read by the AI (every link is, 244), no item')
+        check('About' not in sent, 'plain menu links are not sent to the AI (a menu is a list of page names)')
         check((S.get('scan') or {}).get('ai', {}).get('links', {}).get('flagged') == 2 and (S.get('scan') or {}).get('ai', {}).get('proof', {}).get('flagged') == 5, 'the scan notes count what was proofread and checked')
         pg.goto(f'http://localhost:{APORT}/#/site/s1'); pg.wait_for_selector('table.findings', timeout=15000); time.sleep(0.6)
         txt = pg.inner_text('#tabBody')

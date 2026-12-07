@@ -430,6 +430,23 @@ Report "wrong_page" only with evidence that the destination fails the promise (a
 If you are not sure, do not report it. Most items are fine: return nothing for them.
 Respond with JSON only: {"results":[{"i":<number>,"verdict":"wrong_page","confidence":<0..1>,"reason":"<max 30 words: promised, given, why they differ>","expected":"<the address from THE SITE'S PAGES that it should open, or empty>","optional":<true when the current page is fine and another is only a better option>}]}. Use {"results":[]} when every item is fine.`;
 
+// Links to another website that open a draft, an editor, a staging or test copy, or someone's own
+// computer instead of a live page. The rules know Duda's own addresses; this catches the rest.
+const ADDR_SYSTEM = `You check the LINKS from a small business website to OTHER websites, and find the ones that open something a visitor should never land on. ${CONTEXT}
+Each item gives the link's address, the words on it and the page it is on.
+Report "draft" ONLY when the address is clearly not a live public page, but:
+- "editor": a website builder's editor, dashboard or preview (Duda, Wix, Squarespace, WordPress /wp-admin or ?preview=true, Webflow, GoDaddy, Weebly, Shopify admin), or an address carrying preview or editing settings;
+- "staging": a staging, development or draft copy of a website (staging., dev., test. or beta. sub-domains, *.vercel.app, *.netlify.app, *.herokuapp.com, *.wpengine.com, *.kinsta.cloud, *.myshopify.com used as a website, a builder's temporary sub-domain such as *.wixsite.com or *.squarespace.com, or anything named draft, demo, sandbox, sample or template);
+- "local": a local or private address (localhost, 127.0.0.1, 192.168.x.x, 10.x.x.x, file paths, *.local);
+- "test": a placeholder or test address (example.com, yourdomain.com, test.com, domain.com, "#" written as a website, lorem ipsum).
+These are FINE (never report): the live websites of other businesses, makers, suppliers, partners, review sites, maps, booking, payment, finance, warranty and scheduling services, apps and app stores, social networks, videos, documents and PDFs on a live website, tracking or affiliate parameters (utm_, gclid, ref=), and any address you are not sure about. A product or company whose NAME contains "test", "demo" or "dev" is fine on its live address.
+Most links are fine: return nothing for them.
+Respond with JSON only: {"results":[{"i":<number>,"verdict":"draft","kind":"editor|staging|local|test","confidence":<0..1>,"reason":"<max 25 words: what the address is and why a visitor should not land there>"}]}. Use {"results":[]} when every link is fine.`;
+const addrPrompt = (b, items) => `${businessHeader(b)}
+LINKS TO OTHER WEBSITES (i | address | words on it | on page)
+${items.map((x) => `${x.i} | ${String(x.to).slice(0, 300)} | ${x.button ? '[button] ' : ''}${String(x.text || '-').slice(0, 100)} | ${String(x.from || '/').slice(0, 80)}`).join('\n')}`;
+const ADDR_KINDS = ['editor', 'staging', 'local', 'test'];
+
 // Does each page say what its address promises? Pages are often built by copying a sister page, and
 // the copy keeps the sister's service or town: /locations/nolanville-tx/ceramic-coating ends up about
 // paint protection film, the Temple page's heading names Copperas Cove.
@@ -540,7 +557,8 @@ async function extraCheck(req, res, b, list, owner) {
   const business = b.business || {};
   const proof = b.op === 'proof';
   const fit = b.op === 'pagefit';
-  const items = [].concat(b.items || []).slice(0, fit ? 8 : 60).filter((x) => x && Number.isFinite(Number(x.i)) && (fit ? typeof x.path === 'string' : typeof x.text === 'string' && x.text.trim() && (proof || typeof x.to === 'string')));
+  const addr = b.op === 'addresses';
+  const items = [].concat(b.items || []).slice(0, fit ? 8 : 60).filter((x) => x && Number.isFinite(Number(x.i)) && (fit ? typeof x.path === 'string' : addr ? typeof x.to === 'string' && /^https?:\/\//i.test(x.to) : typeof x.text === 'string' && x.text.trim() && (proof || typeof x.to === 'string')));
   if (!items.length) return res.status(200).json({ results: [] });
   const cacheKey = P + 'aic:' + sha([business.name, business.city, business.region, (business.areaPages || []).length].join('|')).slice(0, 20);
   // 'p2': answers from before the second read of grammar flags are not reused.
@@ -548,7 +566,8 @@ async function extraCheck(req, res, b, list, owner) {
   // 'l3': links are judged by their promise; the key holds the section, the redirect and packages, so a change there is asked again.
   // 'l4': the destination's copy is read (not its SEO title's town), and a "fix" equal to the current page is refused.
   // 'f3': page checks from before the "town pages name their own town; other pages may name the shop's town" rules are asked again.
-  const keyOf = (x) => (fit ? ((x.towns || []).length ? 'f5' : 'f4') : proof ? 'p2' : 'l4') + sha(fit ? JSON.stringify([x.path, x.title, x.description, x.h1, x.heads, x.excerpt].concat((x.towns || []).length ? [x.towns] : [])) : proof ? x.text : [x.text, x.context, x.near, x.to, x.toTitle, x.toH1, x.frag || '', x.final || '', x.section || '', x.pkg ? 1 : 0, x.unverified ? 1 : 0, x.from || '', x.toText || ''].join('|')).slice(0, 18);
+  // 'd1': an address to another website, judged on its own (draft, editor, staging, local or test).
+  const keyOf = (x) => addr ? 'd1' + sha([x.to, x.text || ''].join('|')).slice(0, 18) : (fit ? ((x.towns || []).length ? 'f5' : 'f4') : proof ? 'p2' : 'l4') + sha(fit ? JSON.stringify([x.path, x.title, x.description, x.h1, x.heads, x.excerpt].concat((x.towns || []).length ? [x.towns] : [])) : proof ? x.text : [x.text, x.context, x.near, x.to, x.toTitle, x.toH1, x.frag || '', x.final || '', x.section || '', x.pkg ? 1 : 0, x.unverified ? 1 : 0, x.from || '', x.toText || ''].join('|')).slice(0, 18);
   const [cachedRaw] = await redis(['HMGET', cacheKey, ...items.map(keyOf)]);
   const results = []; const todo = [];
   items.forEach((x, k) => {
@@ -578,14 +597,16 @@ async function extraCheck(req, res, b, list, owner) {
         return res.status(429).json({ error: "Today's AI allowance for the team is used up. The rest is checked automatically tomorrow.", allBusy: true, retryAt: tomorrow.getTime(), results });
       }
     }
-    const { parsed, p } = await callChain(list, fit ? PAGEFIT_SYSTEM : proof ? PROOF_SYSTEM : LINK_SYSTEM, fit ? fitPrompt(business, todo) : proof ? proofPrompt(business, todo) : linkPrompt(business, b.pages, todo));
+    const { parsed, p } = await callChain(list, addr ? ADDR_SYSTEM : fit ? PAGEFIT_SYSTEM : proof ? PROOF_SYSTEM : LINK_SYSTEM, addr ? addrPrompt(business, todo) : fit ? fitPrompt(business, todo) : proof ? proofPrompt(business, todo) : linkPrompt(business, b.pages, todo));
     used = p;
     const byI = new Map(todo.map((x) => [Number(x.i), []]));
     const found = [];
     (parsed.results || []).forEach((x) => {
       const i = Number(x && x.i); if (!byI.has(i)) return;
       const confidence = Math.max(0, Math.min(1, Number(x.confidence) || 0));
-      const r = fit
+      const r = addr
+        ? (x.verdict === 'draft' ? { verdict: 'draft', kind: ADDR_KINDS.includes(x.kind) ? x.kind : 'staging', confidence, reason: String(x.reason || '').slice(0, 240) } : null)
+        : fit
         ? (x.type === 'geo' ? (String(x.town || '').trim() ? { type: 'geo', town: String(x.town).slice(0, 80), area: String(x.area || '').slice(0, 80), inside: x.inside === true ? true : x.inside === false ? false : null, confidence, reason: String(x.reason || '').slice(0, 200) } : null)
           : FIT_TYPES.includes(x.type) ? { type: x.type, part: FIT_PARTS.includes(x.part) ? x.part : 'body', quote: String(x.quote || '').slice(0, 1200), confidence, ...(x.type === 'editor_note' || x.type === 'unfinished' ? { nv: 2 } : {}), reason: String(x.reason || '').slice(0, 240), suggestion: String(x.suggestion || '').slice(0, 240), ...(x.clarify === true ? { clarify: true } : {}),
             ...(x.type === 'wrong_city' ? { rv: 2, relation: REL_TYPES.includes(x.relation) ? x.relation : 'unknown', contradiction: String(x.contradiction || '').slice(0, 240), ...(x.optional === true ? { optional: true } : {}) } : {}) } : null)
@@ -947,7 +968,7 @@ async function handler(req, res) {
   try {
     let pvUsed = null;
     const b = readBody(req);
-    if (b.op === 'proof' || b.op === 'links' || b.op === 'pagefit') return await extraCheck(req, res, b, list, owner);
+    if (b.op === 'proof' || b.op === 'links' || b.op === 'pagefit' || b.op === 'addresses') return await extraCheck(req, res, b, list, owner);
     if (b.op === 'docread' || b.op === 'docmatch') return await docAI(req, res, b, list, owner);
     if (b.op === 'photos') return await photoCheck(req, res, b, list);
     if (b.op === 'report') return await reportWrite(req, res, b, list);
