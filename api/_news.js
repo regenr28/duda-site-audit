@@ -4,6 +4,12 @@
 
 export const NEWS = [
   {
+    id: '2026-12-08-approved-names', date: '2026-12-08', audience: 'all', tag: 'Fixes',
+    title: 'An approved business name closes the AI\u2019s items about it',
+    what: 'A name added as <b>Correct for this website</b> (an abbreviation like \u201cHQD\u201d) now closes the AI\u2019s items that quote it (\u201cAI: text names a different business\u201d), straight away, and the AI is told it is this business\u2019s name on the next scan. Approved a name before today? Click <b>Edit</b> on it, then <b>Save</b>: the items it covers close as a False alarm, with your reason on them.',
+    where: ['An audit \u2192 Business Info \u2192 Our additions and exceptions \u2192 <b>Edit</b> on the name \u2192 <b>Save</b>.'],
+  },
+  {
     id: '2026-12-08-ai-every-link', date: '2026-12-08', audience: 'all', tag: 'AI',
     title: 'The AI now reads every button and link',
     what: 'Every internal link and button is read by the AI for whether it opens the page it promises: none are passed because their words seem to match, and there is no limit of 150 any more. Links to other websites are read too, for addresses a visitor should never land on: a website builder\u2019s editor or preview, a staging or draft copy, a local address or a placeholder. Each one is a new Links item (for example <b>Link opens a staging or draft copy of a website instead of a live page</b>): critical when the AI is sure, For clarification when it is not.',

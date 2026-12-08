@@ -1461,6 +1461,28 @@ async function handler(req, res) {
         const site = unpackJSON(raw); if (!site) return res.status(404).json({ error: 'Not found' });
         site.allow = site.allow || [];
         const noteOf = (v) => String(v || '').trim().slice(0, 500);
+        // Anything open that flagged an approved value is no longer an issue — the reference changed, not
+        // the website. Closed with the reason written out, and reversible: the item is still there.
+        //
+        // Which items those are is worked out in the browser, where the check definitions live, and
+        // sent here as ids; the server only trusts ids that really belong to this website and are
+        // really still open.
+        const closeApproved = async (value, reason) => {
+          const want = new Set([].concat(b.closeIds || []).map(String));
+          if (!want.size) return 0;
+          const [stRaw] = await redis(['HGETALL', P + 'fstate:' + b.id]);
+          const st = pairs(stRaw, true);
+          const hit = (site.findings || []).filter((f) => {
+            if (!want.has(String(f.id))) return false;
+            const cur = st[f.id] || {};
+            return cur.status !== 'done' && cur.status !== 'false';
+          });
+          if (!hit.length) return 0;
+          const note = `Closed automatically: ${value} was approved as correct for this website by ${me.name}${reason ? ' — ' + noteOf(reason) : ''}`;
+          await redis(['HSET', P + 'fstate:' + b.id, ...hit.flatMap((f) => [f.id,
+            JSON.stringify(Object.assign({}, st[f.id] || {}, { status: 'false', updatedBy: me.email, updatedAt: now(), auto: 'reference-changed', autoNote: note }))])]);
+          return hit.length;
+        };
 
         if (b.op === 'allowRemove') {
           const x = site.allow.find((y) => y.key === b.key);
@@ -1480,9 +1502,12 @@ async function handler(req, res) {
             from: was.mode, to: x.mode || 'allow', note: x.reason !== was.reason ? x.reason : '' });
           x.history = x.history.slice(-20);
           x.updatedAt = now(); x.updatedBy = me.email; x.updatedByName = me.name;
+          // Saving an approval again closes what it covers now (an item raised after it was added, or one
+          // it did not cover before).
+          const closed = x.mode !== 'deny' ? await closeApproved(x.value, x.reason) : 0;
           await redis(['SET', P + 'site:' + b.id, packJSON(site)]);
-          await log(b.id, me, 'allow', `updated ${x.value}: now ${x.mode === 'deny' ? 'NOT correct for this website' : 'correct for this website'}${x.reason ? ' — ' + String(x.reason).slice(0, 200) : ''}`);
-          return res.status(200).json(await saveIndex(b.id));
+          await log(b.id, me, 'allow', `updated ${x.value}: now ${x.mode === 'deny' ? 'NOT correct for this website' : 'correct for this website'}${x.reason ? ' — ' + String(x.reason).slice(0, 200) : ''}${closed ? ` · ${closed} open item${closed === 1 ? '' : 's'} closed` : ''}`);
+          return res.status(200).json(Object.assign({}, await saveIndex(b.id), { closed }));
         }
 
         const type = ['email', 'phone', 'social', 'name', 'font', 'image'].includes(b.type) ? b.type : '';
@@ -1500,29 +1525,7 @@ async function handler(req, res) {
         }
         site.allow = site.allow.slice(-300);
 
-        // Anything open that flagged this value is no longer an issue — the reference changed, not
-        // the website. Closed with the reason written out, and reversible: the item is still there.
-        //
-        // Which items those are is worked out in the browser, where the check definitions live, and
-        // sent here as ids; the server only trusts ids that really belong to this website and are
-        // really still open.
-        let closed = 0;
-        if (mode === 'allow') {
-          const want = new Set([].concat(b.closeIds || []).map(String));
-          const [stRaw] = await redis(['HGETALL', P + 'fstate:' + b.id]);
-          const st = pairs(stRaw, true);
-          const hit = (site.findings || []).filter((f) => {
-            if (!want.has(String(f.id))) return false;
-            const cur = st[f.id] || {};
-            return cur.status !== 'done' && cur.status !== 'false';
-          });
-          if (hit.length) {
-            const note = `Closed automatically: ${value} was approved as correct for this website by ${me.name}${b.reason ? ' — ' + noteOf(b.reason) : ''}`;
-            await redis(['HSET', P + 'fstate:' + b.id, ...hit.flatMap((f) => [f.id,
-              JSON.stringify(Object.assign({}, st[f.id] || {}, { status: 'false', updatedBy: me.email, updatedAt: now(), auto: 'reference-changed', autoNote: note }))])]);
-            closed = hit.length;
-          }
-        }
+        const closed = mode === 'allow' ? await closeApproved(value, b.reason) : 0;
         await redis(['SET', P + 'site:' + b.id, packJSON(site)]);
         await log(b.id, me, 'allow', `${mode === 'deny' ? 'marked' : 'approved'} ${value} as ${mode === 'deny' ? 'NOT correct for this website' : 'correct for this website'}${b.reason ? ': ' + noteOf(b.reason) : ''}${closed ? ` · ${closed} open item${closed === 1 ? '' : 's'} closed` : ''}`);
         const sum = await saveIndex(b.id);

@@ -12272,7 +12272,8 @@
   }
 
   /** Open items that would stop being issues if this value were approved. */
-  const affectedBy = (s, key) => (s.findings || []).filter((f) => !['done', 'false'].includes(f.status) && (A.allowValueOf(f) || {}).key === key);
+  // Open items an approval covers: the same value, or (for a name) items whose quoted words use it.
+  const affectedBy = (s, key, type, value) => (s.findings || []).filter((f) => !['done', 'false'].includes(f.status) && A.allowCovers(f, { key, type, value, mode: 'allow' }));
 
   function ourLayer(s) {
     const list = (s.allow || []).slice().sort((a, b) => String(a.type).localeCompare(String(b.type)) || String(a.value).localeCompare(String(b.value)));
@@ -12325,11 +12326,11 @@
       const key = A.allowKey(typeEl.value, valEl.value);
       if (!key) { hit.innerHTML = valEl.value.trim() ? '<span class="v-still-t">That doesn\'t look like a valid ' + esc(typeLabel(typeEl.value).toLowerCase()) + '.</span>' : ''; return; }
       if (mode() === 'deny') { hit.innerHTML = '<span class="faint">It will be flagged from the next scan if it appears on the website.</span>'; return; }
-      const n = affectedBy(s, key).length;
+      const n = affectedBy(s, key, a ? a.type : typeEl.value, a ? a.value : valEl.value.trim()).length;
       hit.innerHTML = n ? `<b>${n} open audit item${n === 1 ? '' : 's'}</b> flagged this. Saving closes ${n === 1 ? 'it' : 'them'} as a False alarm, with your reason on the item. <button class="linkbtn" id="alShow">Show ${n === 1 ? 'it' : 'them'}</button>`
         : '<span class="faint">Nothing open flags this at the moment.</span>';
       const sh = $('#alShow');
-      if (sh) sh.onclick = () => { hit.innerHTML += `<ul class="allow-list small">${affectedBy(s, key).map((f) => `<li>#${f.num} — ${esc(f.message)}</li>`).join('')}</ul>`; };
+      if (sh) sh.onclick = () => { hit.innerHTML += `<ul class="allow-list small">${affectedBy(s, key, a ? a.type : typeEl.value, a ? a.value : valEl.value.trim()).map((f) => `<li>#${f.num} — ${esc(f.message)}</li>`).join('')}</ul>`; };
     };
     typeEl.onchange = () => { valEl.placeholder = (ALLOW_TYPES.find((t) => t.v === typeEl.value) || {}).ph || ''; preview(); };
     valEl.oninput = preview;
@@ -12344,7 +12345,7 @@
       if (!key) return toast(`That doesn't look like a valid ${typeLabel(type).toLowerCase()}`);
       const reason = $('#alReason').value.trim();
       const chosen = mode();                      // read before the dialog goes: the radios go with it
-      const closeIds = chosen === 'allow' ? affectedBy(s, key).map((f) => f.id) : [];
+      const closeIds = chosen === 'allow' ? affectedBy(s, key, type, value).map((f) => f.id) : [];
       closeModal();
       try {
         const r = await store({ op: a ? 'allowEdit' : 'allowAdd', id: s.id, type, value, key, mode: chosen, reason, closeIds });

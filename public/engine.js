@@ -3766,8 +3766,27 @@
     // Only the "correct for this website" side silences anything. The other side — a value Duda
     // carries that must NOT appear on the client's website — is handled by striking it out of the
     // reference before the scan, so the ordinary checks catch it by themselves.
-    const keys = new Set(allow.filter((a) => a.mode !== 'deny').map((a) => a.key));
-    return findings.filter((f) => { const a = allowValueOf(f); return !(a && keys.has(a.key)); });
+    const ok = allow.filter((a) => a.mode !== 'deny');
+    if (!ok.length) return findings;
+    return findings.filter((f) => !ok.some((a) => allowCovers(f, a)));
+  }
+  // Items about the business's name that the AI raises from a sentence: their "found" is the words
+  // ("At HQD, we go beyond…"), not the name on its own, so an approved name is looked for in them.
+  const NAME_WORD_CODES = /^(AI_TEXT_OTHER_BUSINESS|AI_ALT_OTHER_BUSINESS|AI_TEXT_NAME_VARIANT|TEXT_OTHER_BUSINESS|NAME_SPELLING|ALT_LOGO_NAME)$/;
+  const plainWords = (v) => ' ' + safeDecode(String(v || '')).toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/&/g, ' and ').replace(/['\u2019]s\b/g, '').replace(/[^a-z0-9]+/g, ' ').trim() + ' ';
+  /**
+   * Does this approval ("correct for this website") cover this item? The same value (an email, a phone,
+   * a name the item is about), or, for a name, the name standing as its own word(s) in the words an
+   * item about the business name quotes: approving "HQD" covers "At HQD, we go beyond basic services".
+   */
+  function allowCovers(f, a) {
+    if (!f || !a || a.mode === 'deny') return false;
+    const v = allowValueOf(f);
+    if (v && v.key === a.key) return true;
+    if (a.type !== 'name' || !NAME_WORD_CODES.test(f.code || '')) return false;
+    const name = plainWords(a.value).trim();
+    if (name.length < 2) return false;
+    return [f.ai && f.ai.quote, f.found, f.foreignName, f.variant].filter(Boolean).some((w) => plainWords(w).includes(' ' + name + ' '));
   }
 
   /**
@@ -3780,7 +3799,15 @@
    */
   function truthWithout(truth, allow) {
     const deny = (allow || []).filter((a) => a.mode === 'deny');
-    if (!deny.length || !truth) return truth;
+    // Names approved as correct for this website ("HQD") are this business's names for the scan and the
+    // AI too, so a sentence using one is not "another business".
+    const okNames = (allow || []).filter((a) => a.type === 'name' && a.mode !== 'deny' && a.value).map((a) => String(a.value).trim());
+    const withNames = (t) => {
+      const extra = okNames.filter((n) => !(t.names || []).some((x) => compact(x) === compact(n)));
+      return extra.length ? Object.assign({}, t, { names: [].concat(t.names && t.names.length ? t.names : [t.businessName].filter(Boolean), extra) }) : t;
+    };
+    if (!truth) return truth;
+    if (!deny.length) return withNames(truth);
     const has = (type, value) => deny.some((a) => a.type === type && a.key === allowKey(type, value));
     const t = Object.assign({}, truth);
     t.emails = (truth.emails || []).filter((e) => !has('email', e));
@@ -3798,7 +3825,7 @@
       });
       if (keep.length) { t.socials[net] = keep; t.socialLinks[net] = links; }
     });
-    return t;
+    return withNames(t);
   }
 
   /** Typefaces a team has said are fine on this website, however far off the design they look. */
@@ -5623,6 +5650,6 @@
     EXEMPT_GROUPS, exemptGroupOf, exemptPath, exemptMatch, exemptRuleFor, exemptIssueRule,
     DEVICES, DEVICE_LABEL, CHECKS_VERSION, CHECK_RELEASES, checksSince, fixedSince, updatePlan, codeIn,
     buildTruth, auditDocument, runScan, extractSchema, mergeDevices, groupAcrossPages, buildFontSystem, fontFindings,
-    matchesBusiness, normPhone, fmtPhone, uniqueSelector, truthWithout, allowedFonts, allowedImages, imageKey, measureImage, graphicReason, hamming, duplicatePhotoFindings, fingerprintPhotos, stockIdOf, editorialStockFindings, stockMeasure, photosUsed, fontOf, fontBase, fontWeight, hiddenReason, placeNameFromUrl, placeIdFromUrl, socialHandle, postLink, isShareLink, isThankYouPath, textRisk, nameVariants, pageFitFindings, placeOfPath, servicesOfPath, applyPageFit, fitExcerpt, fitSource, detectBusiness, mergeDetected, outsideApi, socialNetOf, cutoffInSource, claimedCutoff, allowKey, allowValueOf, filterAllowed, socialUrl, toCSV, fingerprint, hash, normalizePath, applyAltVerdicts, applyTextIssues, placeContext, placesIn, applyProofIssues, applyLinkVerdicts, applyAddressVerdicts, applyPhotoVerdicts, finalPage, LEAD_WORDS,
+    matchesBusiness, normPhone, fmtPhone, uniqueSelector, truthWithout, allowedFonts, allowedImages, imageKey, measureImage, graphicReason, hamming, duplicatePhotoFindings, fingerprintPhotos, stockIdOf, editorialStockFindings, stockMeasure, photosUsed, fontOf, fontBase, fontWeight, hiddenReason, placeNameFromUrl, placeIdFromUrl, socialHandle, postLink, isShareLink, isThankYouPath, textRisk, nameVariants, pageFitFindings, placeOfPath, servicesOfPath, applyPageFit, fitExcerpt, fitSource, detectBusiness, mergeDetected, outsideApi, socialNetOf, cutoffInSource, claimedCutoff, allowKey, allowValueOf, allowCovers, filterAllowed, socialUrl, toCSV, fingerprint, hash, normalizePath, applyAltVerdicts, applyTextIssues, placeContext, placesIn, applyProofIssues, applyLinkVerdicts, applyAddressVerdicts, applyPhotoVerdicts, finalPage, LEAD_WORDS,
   };
 })(typeof window !== 'undefined' ? window : globalThis);
