@@ -62,7 +62,9 @@ async function handler(req, res) {
         perms,
         preview: (u && u.previewOf) || null,
         accessVer: u ? await accessVersion() : '0',
-        ...(u && u.email === OWNER_EMAIL && !u.previewPerms ? { superAdmin: true } : {}) });
+        ...(u && u.email === OWNER_EMAIL && !u.previewPerms ? { superAdmin: true } : {}),
+        // Demo mode is the app owner's alone (also while previewing another role, for a show and tell).
+        ...(u && u.email === OWNER_EMAIL ? { demoOk: true } : {}) });
     }
     if (req.headers.origin) {
       try { if (new URL(req.headers.origin).host !== (req.headers['x-forwarded-host'] || req.headers.host)) return res.status(403).json({ error: 'Bad origin' }); } catch (e) { /* ignore */ }

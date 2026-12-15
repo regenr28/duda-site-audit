@@ -2,7 +2,8 @@
  * so it can be shown to a prospect (a "show and tell") without exposing any client.
  *
  * Turn on:  open the app with ?demo=1 (e.g. https://audits.8bitcreative.com/?demo=1), or the 🎭 Demo mode
- *           button in your profile, or the search box ("demo mode").
+ *           button in your profile, or the search box ("demo mode"). The app owner's account only (the
+ *           server's `demoOk` on /api/auth?op=me): for anyone else boot2() turns it straight off again.
  * Turn off: the Exit button on the demo bar, or ?demo=0. It also ends by itself after 8 hours.
  *
  * How it works, in one place so the rest of the app doesn't need to know:

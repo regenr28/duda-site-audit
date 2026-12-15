@@ -6,7 +6,7 @@ Read this first. It explains how the app is built, how updates are delivered, wh
 
 - **Owner / builder:** Reymark Regencia. He uploads files to GitHub himself and commits. **Never commit or push for him** — deliver a zip.
 - **Every update zip must come with a ready-to-paste commit title and description**, written for a non-technical reader (bullets, plain words).
-- **Repo:** `regenr28/duda-site-audit` (branch `main`). Commits are numbered (`134 - …`, `135 + 136 + 137 - …`, `138 + 139 - …`, `140 - …` … `143 - …`, `144 - …`). The next update is **246**.
+- **Repo:** `regenr28/duda-site-audit` (branch `main`). Commits are numbered (`134 - …`, `135 + 136 + 137 - …`, `138 + 139 - …`, `140 - …` … `143 - …`, `144 - …`). The next update is **247**.
 - **Two deployments, both auto-deploy from `main`:**
   - **Company app** ("8bit"): 8bitcreative's Vercel, database = Supabase (Postgres-backed KV). URL `duda-site-audit.vercel.app`.
   - **Reymark's quiet copy** (`duda-site-audit-draft`): his own Vercel + Upstash Redis, env `APP_COPY=1`. It switches some things off on purpose (System health → "copy" banner lists them). Be careful with it: don't break it, don't fill its database.
@@ -700,4 +700,10 @@ Why: the hhceramiccoatings.com owner scanned his website and found what the audi
 - Engine: `allowCovers(f, a)` = same key, or for a name approval an item in `NAME_WORD_CODES` (AI other-business / name-variant / alt, TEXT_OTHER_BUSINESS, NAME_SPELLING, ALT_LOGO_NAME) whose quote / found / foreignName / variant has the name as whole word(s) ("HQDetail" does not count). `filterAllowed` uses it. `truthWithout` now also adds approved names to `names` (after the official one; Duda's copy untouched), so the scan's rules (`matchesBusiness`) and the AI ("also: HQD") treat them as this business's.
 - App: `affectedBy(s, key, type, value)` uses `allowCovers` (the form's "N open audit items flagged this" and closeIds). Server: the closing code is `closeApproved()`; `allowEdit` now closes the sent ids too (mode allow), so Edit → Save on an approval made earlier closes what it covers now, no rescan. Activity says how many closed.
 - Tests: tk/allow_unit.mjs, tk/e2e_allowname.py. engine v51, app v115.
+
+## 246 — Demo mode is the app owner's alone
+- Asked: the 🎭 Demo mode row (profile) was shown on every account; it should be regencia.reymark28@gmail.com only.
+- Server: `/api/auth?op=me` returns `demoOk: true` for `OWNER_EMAIL` only (also while previewing another role).
+- App: `state.demoOk`; the profile's Demo mode row, the search entry (`demo: true` in `allowed()`) and the help page (`audience: 'owner'`) need it. `boot2()` turns demo mode straight off (`DemoMode.set(false)`, reload) for any other account, so `?demo=1` or a demo left on in a shared browser opens the normal app. No news entry (it would tell everyone about it). app v116.
+- Test: tk/e2e_demoowner.py.
 

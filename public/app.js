@@ -328,7 +328,7 @@
       if (r.user) {
         state.me = r.user; document.body.classList.remove('auth-mode');
         // Signing in does not say what this role may do; ask before drawing anything.
-        try { const m = await api('/api/auth?op=me'); state.perms = m.perms || []; state.myRole = m.role || null; state.superAdmin = !!m.superAdmin; state.rtChannel = m.rtChannel || ''; state.previewOf = m.preview || null; state.accessVer = m.accessVer || ''; } catch (e) { state.perms = []; }
+        try { const m = await api('/api/auth?op=me'); state.perms = m.perms || []; state.myRole = m.role || null; state.superAdmin = !!m.superAdmin; state.demoOk = !!m.demoOk; state.rtChannel = m.rtChannel || ''; state.previewOf = m.preview || null; state.accessVer = m.accessVer || ''; } catch (e) { state.perms = []; }
         await boot2(); return;
       }
       if (r.pending) { a.mode = 'pending'; renderAuth(); return; }
@@ -1467,11 +1467,11 @@
         <div class="small muted" style="margin-top:-4px">Uses your Slack account with the same email as here: <b>${esc(state.me.email)}</b>.</div>
         <button class="btn sm" id="meSlackTest" type="button" style="justify-self:start">Send a Slack test message</button>` : ''}
       ${notifyGrid()}</div>
-      <div class="demo-row"><div><b>🎭 Demo mode</b><div class="small muted">For a show and tell: every business, person and contact detail becomes a made-up one, pictures and comments are hidden, and nothing can be saved. Only this browser. Or open the app with <span class="mono">?demo=1</span>.</div></div>
-        <button class="btn sm" id="meDemo" type="button">${window.DemoMode && window.DemoMode.on() ? 'Exit demo mode' : 'Start demo mode'}</button></div>
+      ${state.demoOk ? `<div class="demo-row"><div><b>🎭 Demo mode</b><div class="small muted">For a show and tell: every business, person and contact detail becomes a made-up one, pictures and comments are hidden, and nothing can be saved. Only this browser. Or open the app with <span class="mono">?demo=1</span>.</div></div>
+        <button class="btn sm" id="meDemo" type="button">${window.DemoMode && window.DemoMode.on() ? 'Exit demo mode' : 'Start demo mode'}</button></div>` : ''}
       <footer><button class="btn danger" id="meOut">Sign out</button><span class="spacer"></span><button class="btn primary" id="meSave">Save</button></footer>`);
     $('#meOut').onclick = () => { closeModal(); logout(); };
-    $('#meDemo').onclick = () => window.DemoMode && window.DemoMode.toggle();
+    if ($('#meDemo')) $('#meDemo').onclick = () => window.DemoMode && window.DemoMode.toggle();
     $('#mePw').onclick = () => openChangePassword();
     const savePhoto = async (photo) => {
       try { const r = await post('/api/users', { op: 'photo', photo }); state.me = Object.assign(state.me, { photo: r.user.photo }); await loadUsers(); renderTop(); render(); toast(photo ? 'Photo saved' : 'Photo removed'); openMe(); }
@@ -6383,7 +6383,7 @@
     { icon: '🔴', label: 'Audits with critical items still open', words: 'critical open still urgent not fixed meeting check', filter: true, act: () => { state.filters.must = 'crit'; location.hash = '#/'; render(); }, help: 'polish' },
     { icon: '📏', label: 'SEO Lengths: titles, descriptions and alt text too long or short', words: 'seo length lengths long short title description alt text meta characters chars tidy later', filter: true, act: () => { location.hash = '#/'; }, help: 'polish' },
     { icon: '🎨', label: 'Design polish: inconsistent fonts and duplicate photos', words: 'design polish fonts typefaces duplicate photos pictures repeated images later not urgent', filter: true, act: () => { location.hash = '#/'; }, help: 'polish' },
-    { icon: '🎭', label: 'Demo mode: hide every name and contact for a show and tell', words: 'demo mode show and tell censor hide names blur anonymous fake presentation prospect screenshot privacy', act: () => window.DemoMode && window.DemoMode.toggle(), help: 'demo' },
+    { icon: '🎭', label: 'Demo mode: hide every name and contact for a show and tell', words: 'demo mode show and tell censor hide names blur anonymous fake presentation prospect screenshot privacy', act: () => window.DemoMode && window.DemoMode.toggle(), help: 'demo', demo: true },
     { icon: '🟢', label: 'Who is online now', words: 'online now active who is working', filter: true, act: () => { memFilter.view = 'online'; location.hash = '#/settings/team'; }, help: 'team' },
     { icon: '✏️', label: 'Members who need a full name', words: 'needs full name nickname one word name', filter: true, act: () => { memFilter.view = 'name'; location.hash = '#/settings/team'; }, perm: 'members.manage', help: 'admin-members' },
   ];
@@ -6484,7 +6484,7 @@
     const input = $('#sxInput'); if (!input) return;
     const q = input.value.trim(); sx.q = q;
     const groups = [];
-    const allowed = (it) => (!it.perm || can(it.perm)) && (!it.owner || state.superAdmin);
+    const allowed = (it) => (!it.perm || can(it.perm)) && (!it.owner || state.superAdmin) && (!it.demo || state.demoOk);
     const terms = sxTerms(q).core;
     const textScore = (txt) => { const t = sxNorm(txt); if (!terms.length) return 0; let s = 0, hit = 0; for (const w of terms) { const ww = w.replace(/[^a-z0-9]/g, ''); if (ww && new RegExp(`\\b${ww}`).test(t)) { s += 2; hit++; } else if (t.includes(w)) { s += 1; hit++; } else if ((SX_SYN[w] || []).some((y) => new RegExp(`\\b${y.replace(/[^a-z0-9]/g, '')}`).test(t))) { s += 0.7; hit++; } } return hit >= Math.ceil(terms.length / 2) ? s : 0; };
     if (!q) {
@@ -16129,6 +16129,9 @@ footer{margin-top:30px;color:#8a919c;font-size:12px}@media print{body{background
   // BOOT
   // =====================================================================
   async function boot2() {
+    // Demo mode is the app owner's alone: anyone else who opens the app with ?demo=1 (or still has it on
+    // in this browser) gets the normal app.
+    if (window.DemoMode && window.DemoMode.on() && !state.demoOk) { window.DemoMode.set(false); return; }
     document.body.classList.remove('auth-mode');
     $('#view').innerHTML = '<div class="empty">Loading…</div>';
     // A client account never loads any of the team's data — not the website list, not the members,
@@ -16169,7 +16172,7 @@ footer{margin-top:30px;color:#8a919c;font-size:12px}@media print{body{background
   (async () => {
     $('#view').innerHTML = '<div class="empty">Loading…</div>';
     try { state.viewRole = JSON.parse(sessionStorage.getItem('dsa-viewas') || 'null'); } catch (e) { state.viewRole = null; }
-    try { state.config = await api('/api/auth?op=config'); copyBar(); const r = await api('/api/auth?op=me'); state.me = r.user; state.rtChannel = r.rtChannel || ''; state.superAdmin = !!r.superAdmin; state.perms = r.perms || []; state.myRole = r.role || null; state.previewOf = r.preview || null; state.accessVer = r.accessVer || ''; }
+    try { state.config = await api('/api/auth?op=config'); copyBar(); const r = await api('/api/auth?op=me'); state.me = r.user; state.rtChannel = r.rtChannel || ''; state.superAdmin = !!r.superAdmin; state.demoOk = !!r.demoOk; state.perms = r.perms || []; state.myRole = r.role || null; state.previewOf = r.preview || null; state.accessVer = r.accessVer || ''; }
     catch (e) { $('#view').innerHTML = `<div class="empty">Could not start the app: ${esc(e.message)}</div>`; return; }
     if (!state.me) return renderAuth();
     if (state.me.mustChange) { state.auth.mode = 'mustchange'; return renderAuth(); }
