@@ -4,6 +4,12 @@
 
 export const NEWS = [
   {
+    id: '2026-12-17-optin-progress', date: '2026-12-17', audience: 'all', tag: 'Auto audits',
+    title: 'Opt-in forms: see the progress, the clean websites, and what is next',
+    what: 'The Opt-in forms tab now shows how many websites are checked out of all of them, the one being checked now, the next ones in line, and every website checked: clean, with problems, or not fully checked. It refreshes itself every minute. After a website is published, it is checked again once 4 hours pass with no further publish.',
+    where: ['<b>Walkthrough:</b> <b>Auto audits \u2192 📝 Opt-in forms</b>.'],
+  },
+  {
     id: '2026-12-17-optin', date: '2026-12-17', audience: 'all', tag: 'Auto audits',
     title: 'New auto audit: opt-in forms that block submissions',
     what: 'Forms whose Submit button sits inside the opt-in field can stop working once Pathfinder adds its tracking fields. A new auto audit finds them on every published page (not the blog): likely not submitting (Critical), no Submit button (Critical), not tracked yet (Warning) or worked around by Pathfinder (Info). It starts off: an admin tests one website first, then switches it on. Results are on Auto audits \u2192 Opt-in forms, with totals and a CSV, and on each website\u2019s auto audit panel.',

@@ -365,6 +365,8 @@ export async function runSettings() {
   return { biz, ed, oi, bizOn: !!biz.on, edOn: !!ed.on && items.length > 0, ver: Number(verRaw) || 1,
     // The opt-in form check rides on the same reading (Settings → Auto audits → Opt-in forms).
     optOn: !!(oi && oi.on), over: Number(overRaw) || 1, optChecks: (oi && oi.checks) || {},
+    // With the opt-in check on, a published website is read again only after this long with no further publish.
+    pubDelayMs: oi && oi.on ? Math.max(0, Number((oi.fields || {}).pubDelayH ?? 4)) * 3600000 : 0,
     ids: new Set(items.map((x) => String(x.id))), refs: items.filter((x) => x.h && x.h.length === 64), recheckDays: biz.fields.recheckDays || 30, maxPages: biz.fields.maxPages || MAX_PAGES,
     pace: PACE[biz.fields.pace] || PACE.gentle };
 }
@@ -464,7 +466,9 @@ export function dueOrder(sites, sums, at = Date.now(), st = null) {
   const recheck = (st && st.recheckDays) || RECHECK_DAYS;
   const rank = (x) => {
     const s = sums[x.id]; if (!s || !s.at) return 1;
-    if (x.pub && Date.parse(x.pub) > (s.pubAt || 0)) return 0;
+    // Published since it was read: read again, once the publishing has been quiet long enough (a burst
+    // of publishes is read once, after the last one). Until then it is not due.
+    if (x.pub && Date.parse(x.pub) > (s.pubAt || 0)) return st && st.pubDelayMs && at - Date.parse(x.pub) < st.pubDelayMs ? 9 : 0;
     // A failure recorded before Duda's "slow down" was understood is not a real answer: try again now.
     if (s.err && (s.v || 0) < SUM_V) return 1;
     // Corrected for one of the app's own mistakes, or flagged a business name under the old rules: read it
@@ -1053,4 +1057,28 @@ export async function optinTest(domainIn, timeLeft) {
     if (i < pages.length) await new Promise((res) => setTimeout(res, st.pace.gap));
   }
   return { domain, pages: out, blogSkipped: blog, total: pages.length, stoppedAt: i < pages.length ? i : 0 };
+}
+
+/**
+ * The opt-in check's progress for the Auto audits tab: every website checked (clean or not), the one
+ * being read now, the next ones in line, and those waiting for their publishing to go quiet.
+ */
+export async function optinProgress() {
+  const [sites, [sumRaw, nowRaw, partId], st] = await Promise.all([liveList(), redis(['HGETALL', WSUM], ['GET', WNOW], ['GET', WPARTID]), runSettings()]);
+  const sums = parseSum(sumRaw); const at = Date.now();
+  const byId = new Map(sites.map((x) => [x.id, x]));
+  const checked = sites.filter((x) => (sums[x.id] || {}).ov).map((x) => { const v = sums[x.id];
+    const notRead = v.err && v.ek !== 'nobi';
+    return { id: x.id, name: x.name, domain: x.domain, at: v.at, of: v.of || 0, oc: v.oc || 0, ofail: v.ofail || 0, nobi: v.ek === 'nobi', current: (v.ov || 0) >= st.over,
+      state: notRead ? 'failed' : v.oc ? 'critical' : v.of ? 'issues' : v.ofail ? 'partial' : 'clean' }; })
+    .sort((a, b) => (b.at || 0) - (a.at || 0));
+  const WHY = { 0: 'published since it was last read', 1: 'not read yet', 2: 'monthly re-read', 3: 'first opt-in check' };
+  const due = st.optOn ? dueOrder(sites, sums, at, st) : [];
+  const next = due.slice(0, 30).map((x) => ({ id: x.id, name: x.name, domain: x.domain, why: x.id === partId ? 'carrying on where it stopped' : WHY[x.r] || '' }));
+  const quiet = st.pubDelayMs ? sites.filter((x) => { const v = sums[x.id]; const t = Date.parse(x.pub) || 0; return v && v.at && t > (v.pubAt || 0) && at - t < st.pubDelayMs; })
+    .map((x) => ({ id: x.id, name: x.name, domain: x.domain, pub: x.pub, readyAt: (Date.parse(x.pub) || 0) + st.pubDelayMs })).sort((a, b) => a.readyAt - b.readyAt) : [];
+  const n = jparse(nowRaw);
+  return { total: sites.length, checkedN: checked.filter((x) => x.current).length, clean: checked.filter((x) => x.state === 'clean').length, checked,
+    now: n ? { id: n.id, name: n.name || (byId.get(String(n.id)) || {}).name || '', domain: n.domain, i: n.i, n: n.n, at: n.at } : null,
+    next, pending: due.length, quiet, delayH: st.pubDelayMs / 3600000 };
 }

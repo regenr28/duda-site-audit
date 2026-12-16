@@ -69,6 +69,25 @@ try:
     check(rows.get('nb-1', {}).get('status') == 'AFFECTED', 'a website without Business Info still gets the opt-in check')
     check(S['rows'][0]['sev'] == 'critical' and S['rows'][-1]['sev'] != 'critical', 'Critical first')
     check(S['sitesAffected'] == 2 and S['formsAffected'] == len(S['rows']), 'totals: sites and forms affected')
+    pr = S.get('progress') or {}
+    check(pr.get('checkedN') == 2 and pr.get('total') == 2 and pr.get('pending') == 0, 'progress: 2 of 2 websites checked, nothing waiting')
+    st_ = {x['id']: x['state'] for x in pr.get('checked', [])}
+    check(st_.get('tint1') == 'critical' and st_.get('nobi1') == 'critical', 'each checked website has its result (critical / clean / could not check)')
+    # Published again: read again only after 4 quiet hours (the default), not at once.
+    import datetime
+    iso = lambda dt: dt.strftime('%Y-%m-%dT%H:%M:%SZ')
+    s2 = [dict(sites[0], published=iso(datetime.datetime.utcnow() - datetime.timedelta(minutes=30))), sites[1]]
+    redis(['SET', 'dsa:dudasites', pack({'v': 2, 'at': now, 'count': 2, 'sites': s2, 'scope': 'published'})])
+    st, S2 = api('GET', '/api/watch?op=optin'); p2 = S2['progress']
+    check([x['id'] for x in p2['quiet']] == ['tint1'] and not any(x['id'] == 'tint1' for x in p2['next']), 'published 30 minutes ago: waiting for 4 quiet hours, not read yet')
+    st, R = api('POST', '/api/watch', {'op': 'aaRun', 'id': 'optin'})
+    check(json.loads(redis(['GET', 'dsa:cw:tint1'])[0])['pub'] == sites[0]['published'], '…and a run does not read it yet')
+    s3 = [dict(sites[0], published=iso(datetime.datetime.utcnow() - datetime.timedelta(hours=5))), sites[1]]
+    redis(['SET', 'dsa:dudasites', pack({'v': 2, 'at': now, 'count': 2, 'sites': s3, 'scope': 'published'})])
+    st, S3 = api('GET', '/api/watch?op=optin'); p3 = S3['progress']
+    check(not p3['quiet'] and p3['next'] and p3['next'][0]['id'] == 'tint1' and 'published' in p3['next'][0]['why'], 'after 4 quiet hours it is next in line ("published since it was last read")')
+    st, R = api('POST', '/api/watch', {'op': 'aaRun', 'id': 'optin'})
+    check(json.loads(redis(['GET', 'dsa:cw:tint1'])[0])['pub'] == s3[0]['published'], '…and the next run reads it again')
     st, ST = api('GET', '/api/watch?op=status')
     with sync_playwright() as p:
         br = p.chromium.launch(); ctx = br.new_context(viewport={'width': 1440, 'height': 1000}, accept_downloads=True)
@@ -82,6 +101,9 @@ try:
         with pg.expect_download() as dl: pg.click('#opCsv')
         csv = open(dl.value.path(), encoding='utf-8-sig').read()
         check(csv.startswith('"Site name","Domain","Page URL","Form title","Form ID","Status"') and 'AFFECTED' in csv and 'COULD_NOT_CHECK' in csv and '/residential-window-tinting' in csv, 'CSV export: one line per page, with the pages that could not be checked')
+        check('2 of 2 websites checked' in txt and 'Next up' in txt and 'Websites checked' in txt and 'refreshes itself every minute' in txt, 'the tab shows the progress: checked of total, now, next up, and the websites checked')
+        pg.click('[data-oplist="all"]'); time.sleep(0.3)
+        check('Tint Factory' in pg.inner_text('.op-list') and 'No Info Detailing' in pg.inner_text('.op-list'), 'the list of websites checked, filterable (clean / with problems / could not check / all)')
         pg.select_option('#opSev', 'warning'); time.sleep(0.4)
         check('Dealer Program' in pg.inner_text('.op-table') and 'Get a Free Quote' not in pg.inner_text('.op-table'), 'the status filter works')
         pg.screenshot(path=os.path.join(OUT, 'optin-tab.png'), full_page=True)

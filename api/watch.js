@@ -91,7 +91,9 @@ async function handler(req, res) {
         rows.sort((a, b) => RANK[a.sev] - RANK[b.sev] || String(a.name).localeCompare(String(b.name)));
         // Websites that could not be read at all (the home page did not open): never counted as a pass.
         const notRead = cfg.on ? sums.filter(([, v]) => v.err && v.ek !== 'nobi' && v.ek !== 'gone').map(([id, v]) => ({ siteId: id, why: v.err })) : [];
-        return res.status(200).json({ on: !!cfg.on, scanned: checked.length, upToDate: checked.filter(([, v]) => v.ov >= over).length,
+        const { optinProgress } = await import('./_watch.js');
+        const progress = await optinProgress().catch(() => null);
+        return res.status(200).json({ on: !!cfg.on, progress, scanned: checked.length, upToDate: checked.filter(([, v]) => v.ov >= over).length,
           sitesAffected: new Set(rows.filter((x) => x.sev !== 'info').map((x) => x.siteId)).size, formsAffected: rows.filter((x) => x.sev !== 'info').length,
           pagesFailed: failed.length, sitesNotRead: notRead.length, rows, failed, notRead: notRead.slice(0, 200), limit: OPTIN_LIMIT });
       }

@@ -84,7 +84,9 @@ export const AA = [
         { k: 'optin.fixed', label: 'Info: Submit inside the opt-in, Pathfinder v19+ works around it' },
       ] },
     ],
-    fields: [],
+    fields: [
+      { k: 'pubDelayH', label: 'After a website (or any of its pages) is published, read it again once this many hours pass with no further publish (a burst of publishes is read once). The Business Info check shares the reading, so it waits too.', type: 'number', min: 0, max: 48, def: 4 },
+    ],
     notify: {
       instant: 'At once, when a website is published with a form that is likely not submitting', daily: 'One daily report of every website with new form problems',
       vars: { websites: 'how many websites', name: 'the website', domain: 'its address', problems: 'the forms found, one per line', link: 'link to the Opt-in forms list', date: 'today’s date' },

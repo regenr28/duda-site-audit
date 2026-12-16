@@ -9612,12 +9612,41 @@
     if (route().name === 'auto') renderAuto(route().tab);
   }
   // ---- Opt-in forms (Pathfinder): every website with a form problem, Critical first ----
-  const optR = { data: null, loading: false, error: '', sev: '', q: '' };
+  const optR = { data: null, loading: false, error: '', sev: '', q: '', list: 'clean', lq: '' };
   async function loadOptin() {
     optR.loading = true;
     try { optR.data = await api('/api/watch?op=optin'); optR.error = ''; } catch (e) { optR.error = e.message; }
     optR.loading = false;
     if (route().name === 'auto' && route().tab === 'optin') renderAuto('optin');
+  }
+  // While the tab is open it refreshes itself every minute (the first pass through every website takes days).
+  setInterval(() => { if (document.visibilityState === 'visible' && route().name === 'auto' && route().tab === 'optin' && !optR.loading && !(document.activeElement && /^(opQ|opLQ)$/.test(document.activeElement.id))) loadOptin(); }, 60000);
+  /** Where the check is: X of Y websites, reading now, next in line, waiting after a publish, and the websites checked (clean or not). */
+  function optinProgressHtml(pr) {
+    if (!pr) return '';
+    const pct = pr.total ? Math.round((pr.checkedN / pr.total) * 100) : 0;
+    const site = (x) => `<a href="#/dr/${esc(x.id)}/auto-audit">${esc(x.name || x.domain)}</a> <span class="faint small">${esc(x.domain || '')}</span>`;
+    const STATE = { clean: ['Clean', 'sev-ok'], critical: ['Likely not submitting', 'sev-critical'], issues: ['To look at', 'sev-warning'], partial: ['Some pages could not be checked', 'sev-warning'], failed: ['Could not be read', 'sev-warning'] };
+    const lists = { clean: pr.checked.filter((x) => x.state === 'clean'), problems: pr.checked.filter((x) => /critical|issues/.test(x.state)), failed: pr.checked.filter((x) => /partial|failed/.test(x.state)), all: pr.checked };
+    const lq = optR.lq.toLowerCase();
+    const shown = (lists[optR.list] || lists.all).filter((x) => !lq || `${x.name} ${x.domain}`.toLowerCase().includes(lq));
+    return `<div class="panel op-prog">
+      <div class="op-prog-top"><b>${pr.checkedN} of ${pr.total} websites checked</b> <span class="small muted">· ${pr.clean} clean · ${pr.pending} waiting${pr.quiet.length ? ` · ${pr.quiet.length} waiting for their publishing to go quiet` : ''}</span></div>
+      <div class="op-bar" role="progressbar" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100"><span style="width:${pct}%"></span></div>
+      <div class="small op-now">${pr.now ? `\u25cf <b>Checking now:</b> ${site(pr.now)}${pr.now.n ? ` <span class="faint">(page ${esc(String(pr.now.i))} of ${esc(String(pr.now.n))})</span>` : ''}` : '<span class="muted">Not reading right now: it carries on at the next run (every 10 minutes) or while someone has the app open.</span>'} <span class="faint">\u00b7 this page refreshes itself every minute</span></div>
+      <div class="op-cols">
+        <details class="op-col" ${pr.next.length ? 'open' : ''}><summary><b>Next up</b> <span class="small muted">${pr.pending} website${pr.pending === 1 ? '' : 's'}</span></summary>
+          <ol class="small">${pr.next.map((x) => `<li>${site(x)} <span class="faint">\u2014 ${esc(x.why)}</span></li>`).join('') || '<li class="faint">Nothing waiting.</li>'}</ol>${pr.pending > pr.next.length ? `<div class="small faint">and ${pr.pending - pr.next.length} more</div>` : ''}</details>
+        <details class="op-col" ${pr.quiet.length ? 'open' : ''}><summary><b>Published, read again after ${esc(String(pr.delayH))} quiet hours</b> <span class="small muted">${pr.quiet.length}</span></summary>
+          <ul class="small">${pr.quiet.slice(0, 30).map((x) => `<li>${site(x)} <span class="faint">\u2014 published ${esc(fmtWhen(Date.parse(x.pub)))}, read after ${esc(fmtWhen(x.readyAt))} unless published again</span></li>`).join('') || '<li class="faint">None right now.</li>'}</ul></details>
+      </div>
+      <div class="op-list">
+        <div class="row-gap op-list-head"><b>Websites checked</b>
+          <span class="chips">${[['clean', 'Clean'], ['problems', 'With problems'], ['failed', 'Could not check fully'], ['all', 'All']].map(([k, l]) => `<button class="chipbtn ${optR.list === k ? 'active' : ''}" data-oplist="${k}">${l} ${lists[k].length}</button>`).join('')}</span>
+          <input type="search" id="opLQ" placeholder="Find a website\u2026" value="${esc(optR.lq)}"></div>
+        ${shown.length ? `<div class="table-wrap op-list-scroll"><table class="grid"><thead><tr><th>Website</th><th>Result</th><th>Checked</th></tr></thead><tbody>${shown.slice(0, 300).map((x) => `<tr><td>${site(x)}${x.nobi ? ' <span class="small faint">(no Business Info)</span>' : ''}</td><td><span class="badge ${STATE[x.state][1]}">${esc(STATE[x.state][0])}</span>${x.of ? ` <span class="small">${x.of} form${x.of === 1 ? '' : 's'}</span>` : ''}${x.ofail ? ` <span class="small faint">${x.ofail} page${x.ofail === 1 ? '' : 's'} not checked</span>` : ''}${x.current ? '' : ' <span class="small faint">(before the check changed: read again soon)</span>'}</td><td class="small">${esc(fmtWhen(x.at))}</td></tr>`).join('')}</tbody></table></div>${shown.length > 300 ? `<div class="small faint">Showing 300 of ${shown.length}: search to find one.</div>` : ''}`
+          : `<div class="small faint">${pr.checked.length ? 'None in this list.' : 'No website checked yet.'}</div>`}
+      </div></div>`;
   }
   const OPT_STATUS = { AFFECTED: ['Likely not submitting', 'sev-critical'], NO_SUBMIT_BUTTON: ['No Submit button', 'sev-critical'], BROKEN_HTML_NOT_TRACKED: ['Submit inside the opt-in (not tracked yet)', 'sev-warning'], FIXED_BY_PATHFINDER: ['Submit inside the opt-in (Pathfinder works around it)', 'sev-info'] };
   const optWhen = (t) => (t ? fmtWhen(t) : '\u2014');
@@ -9629,9 +9658,11 @@
     if (optR.error) return `<div class="note bad">${esc(optR.error)}</div>`;
     const d = optR.data; if (!d) return '<div class="empty">Loading\u2026</div>';
     const rows = optinRows();
-    const tiles = [['Sites scanned', d.scanned], ['Sites affected', d.sitesAffected], ['Forms affected', d.formsAffected], ['Pages that failed', d.pagesFailed + (d.sitesNotRead ? ` + ${d.sitesNotRead} websites` : '')]];
+    const tiles = [['Sites scanned', d.progress ? `${d.progress.checkedN} of ${d.progress.total}` : d.scanned], ['Sites affected', d.sitesAffected], ['Forms affected', d.formsAffected], ['Pages that failed', d.pagesFailed + (d.sitesNotRead ? ` + ${d.sitesNotRead} websites` : '')]];
     return `${!d.on ? `<div class="note unk">This check is off. Test one website first in <a href="#/settings/autoaudits/optin">Settings \u2192 Auto audits \u2192 Opt-in forms</a>, then switch it on: every website is read once more for its forms.</div>` : ''}
       <div class="op-tiles">${tiles.map(([l, n]) => `<div class="panel op-tile"><div class="op-n">${esc(String(n))}</div><div class="small muted">${esc(l)}</div></div>`).join('')}</div>
+      ${d.on ? optinProgressHtml(d.progress) : ''}
+      <h3 class="op-h">Forms with a problem</h3>
       <div class="ar-filters row-gap"><input type="search" id="opQ" placeholder="Search websites, forms, pages\u2026" value="${esc(optR.q)}">
         <select id="opSev"><option value="">Every status</option><option value="critical" ${optR.sev === 'critical' ? 'selected' : ''}>Critical</option><option value="warning" ${optR.sev === 'warning' ? 'selected' : ''}>Warning</option><option value="info" ${optR.sev === 'info' ? 'selected' : ''}>Info</option></select>
         <button class="btn sm" id="opCsv" ${d.rows.length || d.failed.length ? '' : 'disabled'}>\u2b07 CSV</button><span class="small muted">${rows.length} form${rows.length === 1 ? '' : 's'}</span></div>
@@ -9649,6 +9680,8 @@
   function bindOptinTab() {
     if ($('#opQ')) $('#opQ').oninput = (e) => { optR.q = e.target.value; clearTimeout(optR.t); optR.t = setTimeout(() => { renderAuto('optin'); const q = $('#opQ'); if (q) { q.focus(); q.setSelectionRange(q.value.length, q.value.length); } }, 250); };
     if ($('#opSev')) $('#opSev').onchange = (e) => { optR.sev = e.target.value; renderAuto('optin'); };
+    $$('[data-oplist]').forEach((b) => (b.onclick = () => { optR.list = b.dataset.oplist; renderAuto('optin'); }));
+    if ($('#opLQ')) $('#opLQ').oninput = (e) => { optR.lq = e.target.value; clearTimeout(optR.t2); optR.t2 = setTimeout(() => { renderAuto('optin'); const q = $('#opLQ'); if (q) { q.focus(); q.setSelectionRange(q.value.length, q.value.length); } }, 250); };
     if ($('#opCsv')) $('#opCsv').onclick = () => {
       const d = optR.data; const q = (v) => '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"';
       const rows = [['Site name', 'Domain', 'Page URL', 'Form title', 'Form ID', 'Status', 'Severity', 'Opt-in required', 'Tracked fields', 'Last scanned']];
