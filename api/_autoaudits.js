@@ -74,6 +74,24 @@ export const AA = [
     },
   },
   {
+    id: 'optin', icon: '📝', title: 'Opt-in form blocking submissions', cron: 'watch', with: 'bizinfo',
+    desc: 'Every form on every published page (not the blog) is checked for a Submit button wrongly nested inside the opt-in field: Pathfinder adds its hidden UTM fields just before Submit, so on a tracked form they land inside the opt-in and the form cannot be submitted. It runs in the same reading as the Business Info check (no extra visits), read only: no form is ever submitted. Forms in popups or added by JavaScript may not be in the page HTML. Turning it on reads every website once more.',
+    checks: [
+      { k: 'optin', label: 'Forms', kids: [
+        { k: 'optin.affected', label: 'Critical: Submit inside the opt-in on a form Pathfinder tracks (likely not submitting)' },
+        { k: 'optin.nosubmit', label: 'Critical: a form with no Submit button' },
+        { k: 'optin.broken', label: 'Warning: Submit inside the opt-in, form not tracked by Pathfinder (works now, breaks if tracked)' },
+        { k: 'optin.fixed', label: 'Info: Submit inside the opt-in, Pathfinder v19+ works around it' },
+      ] },
+    ],
+    fields: [],
+    notify: {
+      instant: 'At once, when a website is published with a form that is likely not submitting', daily: 'One daily report of every website with new form problems',
+      vars: { websites: 'how many websites', name: 'the website', domain: 'its address', problems: 'the forms found, one per line', link: 'link to the Opt-in forms list', date: 'today’s date' },
+      headline: '📝 *Forms that may not submit*{multi}', line: '*{name}*\n{problems}\n{link}',
+    },
+  },
+  {
     id: 'domains', icon: '🌐', title: 'Domain monitoring', cron: 'sweep',
     desc: 'Every live custom domain is opened once a day: does it still show the website, and when does its registration run out. (Security certificates are Duda’s job and are not reported.)',
     checks: [
@@ -151,7 +169,8 @@ const RUN = (id) => P + 'aarun:' + id;
 const allKeys = (def) => def.checks.flatMap((g) => g.kids.map((c) => c.k));
 function defaults(def) {
   const f = {}; (def.fields || []).forEach((x) => { f[x.k] = x.def; });
-  return { on: def.id !== 'presence', days: ALL_DAYS.slice(), checks: {}, fields: f,
+  // Online presence and the opt-in form check start switched off (the opt-in check waits for a test first).
+  return { on: def.id !== 'presence' && def.id !== 'optin', days: ALL_DAYS.slice(), checks: {}, fields: f,
     notify: def.notify ? { on: true, instant: !!def.notify.instant, daily: !!def.notify.daily, to: 'admins', people: [], headline: '', line: '', footer: '', links: true } : null };
 }
 /** One auto audit's settings: the defaults with whatever somebody changed on top. */
@@ -208,6 +227,8 @@ export async function aaSave(id, body, me) {
   await redis(['SET', KEY(id), JSON.stringify(next)]);
   // Editorial photos switched on, or a check widened: every website is read once more.
   if (id === 'editorial' && next.on && (!cur.on || Object.keys(cur.checks || {}).some((k) => cur.checks[k] === false && checks[k] !== false))) await bumpStockVer();
+  // The opt-in form check switched on, or a check widened: every website is read once more for its forms.
+  if (id === 'optin' && next.on && (!cur.on || Object.keys(cur.checks || {}).some((k) => cur.checks[k] === false && checks[k] !== false))) await redis(['INCR', P + 'optin:ver']);
   return aaCfg(id);
 }
 
@@ -292,8 +313,8 @@ export async function aaList() {
   const sums = []; for (let k = 0; wsum && k < wsum.length; k += 2) sums.push(jparse(wsum[k + 1]) || {});
   const lastRun = jparse(wl); const lastSite = jparse((recent || [])[0]);
   const [pauseRaw] = await redis(['GET', P + 'cwcfg']); const pause = jparse(pauseRaw) || {};
-  const biz = out.find((x) => x.id === 'bizinfo'); const ed = out.find((x) => x.id === 'editorial');
-  [biz, ed].forEach((r) => {
+  const biz = out.find((x) => x.id === 'bizinfo'); const ed = out.find((x) => x.id === 'editorial'); const oi = out.find((x) => x.id === 'optin');
+  [biz, ed, oi].forEach((r) => {
     if (pause.off) r.paused = { by: pause.by || '', at: pause.at || 0 };
     if (!r.last && lastRun) r.last = { at: lastRun.at, by: lastRun.by, done: lastRun.done };
     if (lastSite && r.last && !r.last.site) r.last.site = { id: lastSite.id, name: lastSite.name || lastSite.domain || '' };
@@ -305,7 +326,7 @@ export async function aaList() {
     waitUntil: wait.until > Date.now() ? wait.until : 0, waitWhy: wait.until > Date.now() ? wait.why || '' : '' };
   const bizCfg = await aaCfg('bizinfo');
   const round = bizCfg.fields.roundClock !== false;
-  [biz, ed].forEach((r) => {
+  [biz, ed, oi].forEach((r) => {
     r.live = Object.assign({ round }, live);
     // Around the clock: the next of the 10-minute runs, while there is something to read (or a break to wait out).
     if (r.on && round && (live.pending || live.waitUntil)) { const step = TICK_MIN * 60000; const t = Math.ceil((Date.now() + 1000) / step) * step; r.next = Math.max(t, live.waitUntil || 0); r.nextKind = 'tick'; }
@@ -316,6 +337,9 @@ export async function aaList() {
   const withStock = read.filter((s) => s.t && s.t.stock).length;
   const checked = read.filter((s) => (s.sv || 0) >= (Number(ver) || 1)).length;
   ed.summary = `${checked} of ${read.length} websites checked for editorial photos · ${withStock} with editorial photos`;
+  const [over] = await redis(['GET', P + 'optin:ver']);
+  const oChecked = sums.filter((s) => s.at && (s.ov || 0) >= (Number(over) || 1)).length;
+  oi.summary = oi.on ? `${oChecked} websites checked for opt-in forms · ${sums.filter((s) => s.oc).length} with forms likely not submitting` : 'Off: test one website first (open this row), then switch it on';
   const dm = out.find((x) => x.id === 'domains');
   let dn = 0, bad = 0, lastDom = null;
   for (let k = 0; doms && k < doms.length; k += 2) { const v = jparse(doms[k + 1]); if (!v || !v.domain) continue; dn++; if (v.status && !/^(ok|nodomain)$/.test(v.status)) bad++; if (!lastDom || (v.checkedAt || 0) > (lastDom.checkedAt || 0)) lastDom = Object.assign({ id: doms[k] }, v); }
@@ -351,6 +375,7 @@ export function aaSample(id) {
     bizinfo: [{ name: 'Harker Heights Ceramic Coatings', domain: 'example-detail.com', problems: '• 2 phone numbers incorrect\n• 1 incorrect business name found', link: aaLink('/#/live', 'Audit items') }],
     editorial: [{ name: 'Harker Heights Ceramic Coatings', domain: 'example-detail.com', problems: '• Shutterstock 2639635421 (shutterstock_2639635421.jpg) on /gallery', link: aaLink('/#/live', 'Audit items') }],
     domains: [{ name: 'Harker Heights Ceramic Coatings', domain: 'example-detail.com', problems: 'shows another website', link: '' }],
+    optin: [{ name: 'Harker Heights Ceramic Coatings', domain: 'example-detail.com', problems: '• Likely not submitting: “Get a Free Quote” (#dm-form-123) on /residential-window-tinting and 3 more pages', link: aaLink('/#/auto/optin', 'Opt-in forms') }],
     quiet: [{ name: 'Harker Heights Ceramic Coatings', domain: 'example-detail.com', days: 34, usual: 4.5, problems: ' · no contact form found on the live website' }],
   };
   return ex[id] || [];

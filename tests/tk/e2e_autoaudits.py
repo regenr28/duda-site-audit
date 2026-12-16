@@ -30,11 +30,11 @@ try:
     st, r = api('/api/watch?op=autoaudits')
     ids = [x['id'] for x in r.get('list', [])]
     print('   list:', [(x['id'], x['on'], x.get('summary')) for x in r['list']])
-    check(st == 200 and ids == ['bizinfo', 'editorial', 'domains', 'quiet', 'presence', 'seo'], 'the six auto audits are listed: Business Info, editorial photos, domains, forms gone quiet, online presence, SEO websites')
+    check(st == 200 and ids == ['bizinfo', 'editorial', 'optin', 'domains', 'quiet', 'presence', 'seo'], 'the seven auto audits are listed: Business Info, editorial photos, opt-in forms, domains, forms gone quiet, online presence, SEO websites')
     biz = r['list'][0]; ed = r['list'][1]
     check(biz['last'] and biz['last']['site']['name'] == 'Velvet Auto Care' and biz['next'] > now, 'each row has its last run, the last website it read and the next run')
     check('1 with editorial photos' in ed['summary'] and ed['on'], 'the editorial photo check is on, with how many websites have editorial photos')
-    check(r['list'][2]['last'] and 'domains watched' in r['list'][2]['summary'], 'domain monitoring shows its last run and how many domains it watches')
+    check(r['list'][3]['last'] and 'domains watched' in r['list'][3]['summary'], 'domain monitoring shows its last run and how many domains it watches')
     st, d = api('/api/watch?op=aa&id=bizinfo')
     keys = [c['k'] for g in d['def']['checks'] for c in g['kids']]
     check([f['k'] for f in d['def']['fields']].count('pace') == 1 and d['cfg']['fields']['pace'] == 'gentle', 'the reading speed is a setting, gentle by default')
@@ -57,7 +57,7 @@ try:
         check('Taking a break until' in ed_row and 'could not be reached' in ed_row and '575' in ed_row and 'carries on by itself' in ed_row, 'the row says it is taking a break, why, until when, and how many are waiting: ' + ed_row.replace('\n', ' | ')[:300])
         redis(['DEL', 'dsa:cwwait'])
         rows = pg.locator('.aa-row').all_inner_texts()
-        check(len(rows) == 6 and 'Last run' in rows[0] and 'Velvet Auto Care' in rows[0] and ('Next daily run' in rows[0] or 'Next run (every 10 min)' in rows[0]), 'Settings → Auto audits shows a row each, with last run, last website and next run')
+        check(len(rows) == 7 and 'Last run' in rows[0] and 'Velvet Auto Care' in rows[0] and ('Next daily run' in rows[0] or 'Next run (every 10 min)' in rows[0]), 'Settings → Auto audits shows a row each, with last run, last website and next run')
         pg.screenshot(path=os.path.join(OUT, 'autoaudits-list.png'))
         pg.click('[data-aa="bizinfo"]'); pg.wait_for_selector('.aa-tree', timeout=15000); time.sleep(0.8)
         check(pg.url.endswith('#/settings/autoaudits/bizinfo'), 'clicking a row opens its settings')

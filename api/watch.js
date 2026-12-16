@@ -21,8 +21,8 @@ async function cron(req, res) {
   if (gate !== 'OK') return res.status(200).json({ skipped: 'already ran in the last 20 hours' });
   // Each auto audit runs on the days Settings → Auto audits gives it.
   const { aaCfg, aaToday, aaMark } = await import('./_autoaudits.js');
-  const [biz, ed, pres] = await Promise.all([aaCfg('bizinfo'), aaCfg('editorial'), aaCfg('presence')]);
-  const r = aaToday(biz) || aaToday(ed) ? await runWatch({ budgetMs: 70000, by: 'cron' }) : { skipped: 'not a day the Business Info and editorial photo checks run' };
+  const [biz, ed, pres, oi] = await Promise.all([aaCfg('bizinfo'), aaCfg('editorial'), aaCfg('presence'), aaCfg('optin')]);
+  const r = aaToday(biz) || aaToday(ed) || aaToday(oi) ? await runWatch({ budgetMs: 70000, by: 'cron' }) : { skipped: 'not a day the Business Info and editorial photo checks run' };
   const reported = await watchDigest().catch(() => 0);
   const { presenceAuto } = await import('./_presence.js');
   r.presence = aaToday(pres) ? await presenceAuto({ budgetMs: 40000, by: 'cron' }).catch((e) => ({ error: String(e.message || e) })) : { skipped: 'not today' };
@@ -43,9 +43,9 @@ async function tick(req, res) {
   const secret = process.env.CRON_SECRET;
   if (secret && String(req.headers.authorization || '') !== 'Bearer ' + secret) return res.status(401).json({ error: 'Not allowed' });
   const { aaCfg, aaToday } = await import('./_autoaudits.js');
-  const [biz, ed] = await Promise.all([aaCfg('bizinfo'), aaCfg('editorial')]);
+  const [biz, ed, oi] = await Promise.all([aaCfg('bizinfo'), aaCfg('editorial'), aaCfg('optin')]);
   if (biz.fields.roundClock === false) return res.status(200).json({ skipped: 'around the clock is off (Settings \u2192 Auto audits)' });
-  if (!aaToday(biz) && !aaToday(ed)) return res.status(200).json({ skipped: 'not a day it runs' });
+  if (!aaToday(biz) && !aaToday(ed) && !aaToday(oi)) return res.status(200).json({ skipped: 'not a day it runs' });
   const [due] = await redis(['GET', P + 'cwdue']);
   if (due !== null && Number(due) === 0) { await watchStatus().catch(() => {}); const [again] = await redis(['GET', P + 'cwdue']); if (!Number(again)) return res.status(200).json({ skipped: 'nothing waiting' }); }
   const r = await runWatch({ budgetMs: 90000, by: 'cron' });
@@ -70,6 +70,31 @@ async function handler(req, res) {
         return d ? res.status(200).json(Object.assign(d, { canEdit: me.role === 'admin' })) : res.status(404).json({ error: 'No such auto audit' });
       }
       // The Auto audits page: every website with something found, and what (one read per such website).
+      // Opt-in forms: every website with a form problem (Critical first), the pages that could not be checked, and the totals.
+      if (req.query.op === 'optin') {
+        const { WSUM } = await import('./_watch.js');
+        const { OPTIN_LIMIT } = await import('./_optin.js');
+        const { aaCfg } = await import('./_autoaudits.js');
+        const [[raw, verRaw], cfg] = await Promise.all([redis(['HGETALL', WSUM], ['GET', P + 'optin:ver']), aaCfg('optin')]);
+        const over = Number(verRaw) || 1;
+        const sums = []; for (let i = 0; raw && i < raw.length; i += 2) { const v = jparse(raw[i + 1]); if (v) sums.push([raw[i], v]); }
+        const checked = sums.filter(([, v]) => v.ov && v.ov >= 1);
+        const look = checked.filter(([, v]) => v.of || v.ofail);
+        const recs = look.length ? await redis(...look.map(([id]) => ['GET', WKEY(id)])) : [];
+        const rows = [], failed = [];
+        look.forEach(([id, v], k) => {
+          const r = jparse(recs[k]) || {}; const o = r.optin || {};
+          (o.forms || []).forEach((f) => rows.push({ siteId: id, name: r.name || '', domain: r.domain || '', at: o.at || v.at, ...f }));
+          (o.failed || []).forEach((f) => failed.push({ siteId: id, name: r.name || '', domain: r.domain || '', at: o.at || v.at, ...f }));
+        });
+        const RANK = { critical: 0, warning: 1, info: 2 };
+        rows.sort((a, b) => RANK[a.sev] - RANK[b.sev] || String(a.name).localeCompare(String(b.name)));
+        // Websites that could not be read at all (the home page did not open): never counted as a pass.
+        const notRead = cfg.on ? sums.filter(([, v]) => v.err && v.ek !== 'nobi' && v.ek !== 'gone').map(([id, v]) => ({ siteId: id, why: v.err })) : [];
+        return res.status(200).json({ on: !!cfg.on, scanned: checked.length, upToDate: checked.filter(([, v]) => v.ov >= over).length,
+          sitesAffected: new Set(rows.filter((x) => x.sev !== 'info').map((x) => x.siteId)).size, formsAffected: rows.filter((x) => x.sev !== 'info').length,
+          pagesFailed: failed.length, sitesNotRead: notRead.length, rows, failed, notRead: notRead.slice(0, 200), limit: OPTIN_LIMIT });
+      }
       if (req.query.op === 'results') {
         const { WSUM } = await import('./_watch.js');
         const [raw] = await redis(['HGETALL', WSUM]);
@@ -123,6 +148,13 @@ async function handler(req, res) {
       }
       return res.status(200).json(r);
     }
+    // Opt-in forms: the check on one website now, read only and not saved (to compare before switching it on).
+    if (b.op === 'optinTest') {
+      if (me.role !== 'admin' && !(await (await import('./_lib.js')).can(me, 'live.content'))) return res.status(403).json({ error: 'Your role does not allow running checks.' });
+      const { optinTest } = await import('./_watch.js');
+      const t0 = Date.now();
+      return res.status(200).json(await optinTest(b.domain, () => 100000 - (Date.now() - t0)));
+    }
     if (b.op === 'presenceSettings') {
       if (me.role !== 'admin') return res.status(403).json({ error: 'Admins only' });
       const { PCFG, presenceCfg } = await import('./_presence.js');
@@ -146,7 +178,7 @@ async function handler(req, res) {
       if (me.role !== 'admin') return res.status(403).json({ error: 'Admins only' });
       if (b.op === 'aaSave') { const cfg = await A.aaSave(def.id, b.cfg || {}, me); await watchStatus().catch(() => {}); return res.status(200).json({ cfg }); }
       // Run now: the reading pass (Business Info and editorial photos) or the forms-gone-quiet message.
-      if (def.id === 'bizinfo' || def.id === 'editorial') {
+      if (def.id === 'bizinfo' || def.id === 'editorial' || def.id === 'optin') {
         if (isCopy()) return res.status(409).json({ error: 'This is the copy of the app: the auto audit runs in the main app.' });
         const r = await runWatch({ budgetMs: 45000, by: me.email });
         return res.status(200).json({ ran: true, done: (r.done || []).length, pending: r.pending || 0, off: !!r.off, wait: r.wait || 0, busy: !!r.busy });

@@ -18,6 +18,7 @@ import crypto from 'node:crypto';
 import { onSite } from './_meter.js';
 import { redis, P, jparse, unpackJSON, packJSON, fetchWithTimeout, listUsers, notifyUser, appUrl, newId, sha } from './_lib.js';
 import { aaCfg, aaOn, aaSend, aaMark, aaLink } from './_autoaudits.js';
+import { optinPage, optinFailed, optinResult, OPTIN_STATUS } from './_optin.js';
 import '../public/engine.js';
 
 const A = () => globalThis.DudaAudit;
@@ -359,9 +360,11 @@ function merge(found, okKeys) {
 // ---------- settings (Settings → Auto audits) ----------
 /** What a run should do: the Business Info check's and the editorial photo check's settings, and the editorial list. */
 export async function runSettings() {
-  const [biz, ed, [edRaw, verRaw]] = await Promise.all([aaCfg('bizinfo'), aaCfg('editorial'), redis(['HGETALL', P + 'stock:ed'], ['GET', P + 'stock:ver'])]);
+  const [biz, ed, oi, [edRaw, verRaw, overRaw]] = await Promise.all([aaCfg('bizinfo'), aaCfg('editorial'), aaCfg('optin'), redis(['HGETALL', P + 'stock:ed'], ['GET', P + 'stock:ver'], ['GET', P + 'optin:ver'])]);
   const items = []; for (let i = 0; edRaw && i < edRaw.length; i += 2) { const v = jparse(edRaw[i + 1]); if (v && v.id) items.push(v); }
-  return { biz, ed, bizOn: !!biz.on, edOn: !!ed.on && items.length > 0, ver: Number(verRaw) || 1,
+  return { biz, ed, oi, bizOn: !!biz.on, edOn: !!ed.on && items.length > 0, ver: Number(verRaw) || 1,
+    // The opt-in form check rides on the same reading (Settings → Auto audits → Opt-in forms).
+    optOn: !!(oi && oi.on), over: Number(overRaw) || 1, optChecks: (oi && oi.checks) || {},
     ids: new Set(items.map((x) => String(x.id))), refs: items.filter((x) => x.h && x.h.length === 64), recheckDays: biz.fields.recheckDays || 30, maxPages: biz.fields.maxPages || MAX_PAGES,
     pace: PACE[biz.fields.pace] || PACE.gentle };
 }
@@ -471,6 +474,8 @@ export function dueOrder(sites, sums, at = Date.now(), st = null) {
     if (at - s.at > recheck * DAY) return 2;
     // Editorial photos switched on, or the list grew: every website once more (after everything above).
     if (st && st.edOn && !s.err && (s.sv || 0) < st.ver) return 3;
+    // The opt-in form check switched on (or widened): every website once more, also those without Business Info.
+    if (st && st.optOn && (!s.err || s.ek === 'nobi') && (s.ov || 0) < st.over) return 3;
     return 9;
   };
   return sites.map((x) => Object.assign({ r: rank(x) }, x)).filter((x) => x.r < 9).sort((a, b) => a.r - b.r || String(b.pub).localeCompare(String(a.pub)));
@@ -481,7 +486,7 @@ export async function watchStatus() {
   const [sites, [sumRaw, cfg, part, lock, waitRaw], st] = await Promise.all([liveList(), redis(['HGETALL', WSUM], ['GET', WCFG], ['GET', WPARTID], ['GET', WLOCK], ['GET', WWAIT]), runSettings()]);
   const w = jparse(waitRaw) || {};
   const sums = parseSum(sumRaw);
-  const due = (st.bizOn || st.edOn) ? dueOrder(sites, sums, Date.now(), st) : [];
+  const due = (st.bizOn || st.edOn || st.optOn) ? dueOrder(sites, sums, Date.now(), st) : [];
   const cfgv = jparse(cfg) || {};
   const on = !cfgv.off;
   const checked = sites.filter((x) => sums[x.id] && sums[x.id].at);
@@ -559,13 +564,21 @@ async function readSite(s, recId, timeLeft, st) {
     // it stays first in the queue, and the whole check pauses until Duda is ready again.
     return { done: false, wait: Math.min(Math.max(e.retry || (e.status === 429 ? 120 : 60), 30), 900), why: e.message };
   }
-  if (!truth.businessName && !(truth.phones || []).length && !(truth.emails || []).length) return skip('No Business Info in Duda to compare with', 'nobi');
+  // No Business Info: nothing to compare with. The opt-in form check needs none, so with it on the pages
+  // are still read for their forms only, and the website is still recorded as having no Business Info.
+  const noBiz = !truth.businessName && !(truth.phones || []).length && !(truth.emails || []).length;
+  if (noBiz && !st.optOn) return skip('No Business Info in Duda to compare with', 'nobi');
   truth.siteDomain = s.domain;                       // their own domain: an email there is theirs
   let part = jparse(partRaw);
   if (part && part.pub !== s.pub) part = null;        // published again since: start over
   let i = part ? part.i : 0; let read = part ? part.read || 0 : 0; const found = part ? part.found : [];
   const imgs = new Map((part && part.imgs) || []);
-  const look = (html, path) => { found.push(...checkPage(html, truth, path), ...stockOnPage(html, path, st, imgs)); };
+  // The opt-in form tally (kept between runs with the rest), and every page read goes through both.
+  const oTally = (part && part.optin) || {};
+  const look = (html, path) => {
+    if (!noBiz) found.push(...checkPage(html, truth, path), ...stockOnPage(html, path, st, imgs));
+    if (st.optOn) optinPage(oTally, html, path, st.optChecks);
+  };
   const forms = (part && part.forms) || {};
   const noteForms = (html, path) => { const f = formsOn(html); if (f.length && Object.keys(forms).length < 40) forms[path] = f; };
   let pages = part ? part.pages : null;
@@ -585,6 +598,8 @@ async function readSite(s, recId, timeLeft, st) {
     await redis(['SET', WLASTOK, s.domain, 'EX', 6 * 3600]);
     read = 1; look(home.html, '/'); noteForms(home.html, '/');
     pages = (await pagesFor(s.domain, st.maxPages)).filter((p) => p !== '/');
+    // No sitemap: the home page's own links to the website's pages instead.
+    if (!pages.length) pages = homeLinks(home.html, s.domain).slice(0, st.maxPages - 1);
     pages.unshift('/'); i = 1;
   }
   let lastNote = 0;
@@ -592,19 +607,39 @@ async function readSite(s, recId, timeLeft, st) {
     if (i - lastNote >= 20) { lastNote = i; await nowReading(s, i, pages.length); }
     const batch = pages.slice(i, i + st.pace.batch);
     const got = await Promise.all(batch.map((p) => fetchPage(s.domain, p)));
+    // A page that failed (not a "slow down" answer) is tried once more; still failing, the opt-in check
+    // records it as "Could not check" (never a pass).
+    if (st.optOn) {
+      for (let k = 0; k < got.length; k++) {
+        if (got[k].html || SLOW_DOWN.has(got[k].status)) continue;
+        got[k] = await fetchPage(s.domain, batch[k]);
+        if (!got[k].html) optinFailed(oTally, batch[k], got[k].why);
+      }
+    }
     got.forEach((g, k) => { if (g.html) { read++; look(g.html, batch[k]); noteForms(g.html, batch[k]); } });
     i += batch.length;
     if (found.length > 400) found.splice(400);
     // Most of a batch refused: the servers want a break. Keep what was read and carry on later.
     if (got.filter((g) => !g.html && (SLOW_DOWN.has(g.status) || g.status === 0)).length > batch.length / 2) {
-      await redis(['SET', WPART(s.id), JSON.stringify({ pub: s.pub, pages, i, read, found, forms, imgs: [...imgs] }), 'EX', 3 * DAY], ['SET', WPARTID, s.id, 'EX', 3 * DAY]);
+      await redis(['SET', WPART(s.id), JSON.stringify({ pub: s.pub, pages, i, read, found, forms, imgs: [...imgs], optin: oTally }), 'EX', 3 * DAY], ['SET', WPARTID, s.id, 'EX', 3 * DAY]);
       return { done: false, wait: true, why: `Websites stopped answering us (${(got.find((g) => !g.html) || {}).why || 'refused'})` };
     }
     if (i < pages.length) await new Promise((res) => setTimeout(res, st.pace.gap));
   }
   if (i < pages.length) {
-    await redis(['SET', WPART(s.id), JSON.stringify({ pub: s.pub, pages, i, read, found, forms, imgs: [...imgs] }), 'EX', 3 * DAY], ['SET', WPARTID, s.id, 'EX', 3 * DAY]);
+    await redis(['SET', WPART(s.id), JSON.stringify({ pub: s.pub, pages, i, read, found, forms, imgs: [...imgs], optin: oTally }), 'EX', 3 * DAY], ['SET', WPARTID, s.id, 'EX', 3 * DAY]);
     return { done: false };
+  }
+  // The opt-in result, kept with the website's result (only the rows and the pages that failed).
+  const optin = st.optOn ? optinResult(oTally) : null;
+  const oSum = optin ? { ov: st.over, of: optin.forms.length, oc: optin.forms.filter((x) => x.sev === 'critical').length, ofail: optin.failed.length } : {};
+  if (noBiz) {
+    // Recorded as before (no Business Info), with the forms result beside it.
+    const prev0 = jparse(prevRaw) || {};
+    await redis(['SET', WKEY(s.id), JSON.stringify({ at: Date.now(), pub: s.pub, domain: s.domain, name: s.name || '', pages: read, issues: [], forms, optin, nobi: true, ...(prev0.optin && !optin ? { optin: prev0.optin } : {}) })],
+      ['HSET', WSUM, s.id, JSON.stringify(Object.assign({ v: SUM_V, at: Date.now(), pubAt, n: 0, c: 0, err: 'No Business Info in Duda to compare with', ek: 'nobi' }, oSum))], ['DEL', WPART(s.id)], ['DEL', WBACKOFF]);
+    if (optin) await optinAlert(s, s.name || s.domain, optin, prev0.optin).catch(() => {});
+    return { done: true, n: 0, c: 0, pubAt, pages: read, nobi: true };
   }
   found.push(...await stockByLook(imgs, st, new Set(found.filter((x) => x.type === 'stock').map((x) => x.stockId))).catch(() => []));
   const seen = wanted(await videoChannels(found, truth), st);
@@ -617,10 +652,11 @@ async function readSite(s, recId, timeLeft, st) {
   const prev = jparse(prevRaw);
   const before = new Set(((prev && prev.issues) || []).map((x) => x.k));
   const fresh = issues.filter((x) => !before.has(x.k));
-  const result = { at: Date.now(), pub: s.pub, domain: s.domain, name: s.name || truth.businessName, pages: read, issues, forms,
+  // With the opt-in check off, the last opt-in result is kept as it was (it is not thrown away).
+  const result = { at: Date.now(), pub: s.pub, domain: s.domain, name: s.name || truth.businessName, pages: read, issues, forms, optin: optin || (prev && prev.optin) || null,
     ref: { name: truth.businessName, phones: truth.phones, emails: truth.emails, zips: (truth.addresses || []).map((a) => a.zip).filter(Boolean) } };
   // t: the serious ones by kind (phone, email, address, name, social): what the DR Websites column lists.
-  const sum = Object.assign({ v: SUM_V, rv: RULES_V, at: result.at, pubAt, n: issues.length, c: issues.filter((x) => x.sev === 'critical').length, t: critTypes(issues), pages: read }, st.edOn ? { sv: st.ver } : {});
+  const sum = Object.assign({ v: SUM_V, rv: RULES_V, at: result.at, pubAt, n: issues.length, c: issues.filter((x) => x.sev === 'critical').length, t: critTypes(issues), pages: read }, st.edOn ? { sv: st.ver } : {}, oSum);
   const cmds = [['SET', WKEY(s.id), JSON.stringify(result)], ['HSET', WSUM, s.id, JSON.stringify(sum)], ['DEL', WPART(s.id)], ['DEL', WBACKOFF]];
   if (fresh.length) cmds.push(['HSET', WNEW, s.id, JSON.stringify({ name: result.name, domain: s.domain, n: fresh.length, c: fresh.filter((x) => x.sev === 'critical').length, t: critTypes(fresh), recId: recId || '', first: !prev, stock: stockLines(fresh) })]);
   await redis(...cmds);
@@ -641,6 +677,7 @@ async function readSite(s, recId, timeLeft, st) {
   }
   if (recId) await syncAudit(recId, result, recheck ? { wrong: new Set(recheck.keys || []), why: recheck.why } : {}).catch(() => {});
   if (prev && !recheck && fresh.some((x) => x.sev === 'critical')) await alertNow(s, result.name, fresh, recId).catch(() => {});
+  if (optin) await optinAlert(s, result.name, optin, prev && prev.optin).catch(() => {});
   return { done: true, n: issues.length, c: sum.c, t: sum.t, pubAt, fresh: fresh.length, pages: read };
 }
 
@@ -653,7 +690,7 @@ export async function runWatch({ budgetMs = 50000, only = '', by = 'auto' } = {}
   const timeLeft = () => budgetMs - (Date.now() - started);
   if (!process.env.DUDA_API_USERNAME || !process.env.DUDA_API_PASSWORD) return { error: 'Duda API access is not set up.', done: [] };
   const [[cfgRaw, waitRaw], st] = await Promise.all([redis(['GET', WCFG], ['GET', WWAIT]), runSettings()]);
-  if (!only && ((jparse(cfgRaw) || {}).off || (!st.bizOn && !st.edOn))) return { off: true, done: [] };
+  if (!only && ((jparse(cfgRaw) || {}).off || (!st.bizOn && !st.edOn && !st.optOn))) return { off: true, done: [] };
   const waitTill = (jparse(waitRaw) || {}).until || 0;
   if (waitTill > Date.now()) return only ? { error: `The auto audit is taking a break (${(jparse(waitRaw) || {}).why || 'asked to slow down'}) until ${new Date(waitTill).toISOString().slice(11, 16)} UTC. Try again then.`, done: [] } : { wait: Math.ceil((waitTill - Date.now()) / 1000), problem: (jparse(waitRaw) || {}).why || '', done: [] };
   if (!only) await applyFixes(Math.min(20000, budgetMs / 3)).catch((e) => console.warn('[auto audit] fixes', e.message));
@@ -929,11 +966,49 @@ async function sendCritical(items, kind, when = 'daily') {
   if (ed.length) await aaSend('editorial', when, base, ed);
 }
 const stockLines = (list) => list.filter((x) => x.type === 'stock').map((x) => `${x.value}${x.ctx ? ` (${x.ctx})` : ''}${(x.pages || [x.path]).filter(Boolean).length ? ' on ' + (x.pages || [x.path]).filter(Boolean).slice(0, 3).join(', ') : ''}`);
+/** The home page's links to the website's own pages (used when there is no sitemap). */
+function homeLinks(html, domain) {
+  const out = new Set();
+  attrs(html, 'a', 'href').forEach((h) => {
+    const v = String(h || '').trim(); if (!v || /^(#|mailto:|tel:|sms:|javascript:)/i.test(v)) return;
+    let u; try { u = new URL(v, `https://${domain}/`); } catch (e) { return; }
+    if (bare(u.host) !== bare(domain)) return;
+    const path = (u.pathname.replace(/\/+$/, '') || '/');
+    if (path === '/' || /\.(pdf|jpe?g|png|gif|webp|svg|zip|docx?|xlsx?)$/i.test(path)) return;
+    out.add(path);
+  });
+  return [...out];
+}
+/** One line per form for a message: "Likely not submitting: “Get a Quote” (#id) on /page and 2 more pages". */
+const OPT_WORD = { AFFECTED: 'Likely not submitting', NO_SUBMIT_BUTTON: 'No Submit button', BROKEN_HTML_NOT_TRACKED: 'Submit inside the opt-in (not tracked yet)', FIXED_BY_PATHFINDER: 'Submit inside the opt-in (Pathfinder works around it)' };
+export const optinLine = (r) => `\u2022 ${OPT_WORD[r.status] || r.status}: ${r.formTitle ? `\u201c${r.formTitle}\u201d ` : ''}${r.formId ? `(#${r.formId}) ` : ''}on ${r.pages[0]}${(r.pageN || r.pages.length) > 1 ? ` and ${(r.pageN || r.pages.length) - 1} more page${(r.pageN || r.pages.length) > 2 ? 's' : ''}` : ''}`;
+/**
+ * New forms likely not submitting: told at once when a website read before has one now; on the first
+ * reading they wait for the daily report, so switching the check on does not bury the admins.
+ */
+async function optinAlert(s, name, optin, prevOptin) {
+  const key = (r) => (r.formId ? 'id:' + r.formId : 'p:' + r.pages[0] + '#' + r.formTitle) + '|' + r.status;
+  const had = new Set(((prevOptin && prevOptin.forms) || []).map(key));
+  const fresh = optin.forms.filter((r) => r.sev === 'critical' && !had.has(key(r)));
+  if (!fresh.length) return;
+  const item = { id: s.id, name, domain: s.domain, problems: fresh.slice(0, 6).map(optinLine).join('\n') + (fresh.length > 6 ? `\n\u2026 and ${fresh.length - 6} more` : ''), link: aaLink('/#/auto/optin', 'Opt-in forms') };
+  if (prevOptin) await aaSend('optin', 'instant', { kind: 'optin-issue', urgent: true, byName: 'Auto audit', dudaSite: s.id }, [item]);
+  else await redis(['HSET', P + 'optin:new', s.id, JSON.stringify(item)]);
+}
+/** Once a day: every website whose forms were found likely not submitting on its first reading. */
+async function optinDigest() {
+  const [raw] = await redis(['HGETALL', P + 'optin:new']);
+  const items = []; for (let i = 0; raw && i < raw.length; i += 2) { const v = jparse(raw[i + 1]); if (v) items.push(v); }
+  await redis(['DEL', P + 'optin:new']);
+  if (items.length) await aaSend('optin', 'daily', { kind: 'optin-digest', urgent: true, byName: 'Auto audit' }, items);
+  return items.length;
+}
 async function alertNow(s, name, fresh, recId) {
   await sendCritical([{ id: s.id, name, domain: s.domain, n: fresh.length, t: critTypes(fresh), recId: recId || '', stock: stockLines(fresh) }], 'watch-issue', 'instant');
 }
 /** Once a day: every website where new serious problems were found since the last report, in one message. */
 export async function watchDigest() {
+  await optinDigest().catch(() => 0);
   const [raw] = await redis(['HGETALL', WNEW]);
   const items = []; for (let i = 0; raw && i < raw.length; i += 2) { const v = jparse(raw[i + 1]); if (v) items.push(Object.assign({ id: raw[i] }, v)); }
   await redis(['DEL', WNEW]);
@@ -943,4 +1018,39 @@ export async function watchDigest() {
   if (!crit.length) return 0;
   await sendCritical(crit, 'watch-digest', 'daily');
   return crit.length;
+}
+
+/**
+ * "Test one website" (Settings → Auto audits → Opt-in forms): the opt-in check on one website now, read
+ * only and not saved, every page and every form with its status (OK ones too), for a person to compare.
+ */
+export async function optinTest(domainIn, timeLeft) {
+  const { checkTrappedForms, isBlogPage } = await import('./_optin.js');
+  const domain = String(domainIn || '').trim().replace(/^https?:\/\//i, '').replace(/\/.*$/, '').toLowerCase();
+  const testHost = PROTO() === 'http' && /^(localhost|127\.0\.0\.1):\d+$/.test(domain);   // the test servers only
+  if (!testHost && !/^[a-z0-9.-]+\.[a-z]{2,}$/.test(domain)) return { error: 'Type a website address, like www.example.com' };
+  const st = await runSettings();
+  const one = async (path) => { let g = await fetchPage(domain, path); if (!g.html) g = await fetchPage(domain, path); return g; };
+  const home = await one('/');
+  if (!home.html) return { domain, error: `The home page ${home.why}`, pages: [] };
+  let pages = (await pagesFor(domain, st.maxPages)).filter((p) => p !== '/');
+  if (!pages.length) pages = homeLinks(home.html, domain).slice(0, st.maxPages - 1);
+  pages.unshift('/');
+  const out = []; let blog = 0;
+  const note = (path, html, why) => {
+    if (isBlogPage(path, html || '')) { blog++; return; }
+    if (!html) { out.push({ path, error: why || 'could not be opened' }); return; }
+    let forms = []; try { forms = checkTrappedForms(html); } catch (e) { out.push({ path, error: 'the page could not be read as HTML' }); return; }
+    out.push({ path, forms: forms.map((f) => ({ formId: f.formId || '', formTitle: f.formTitle || '', status: f.status, optInRequired: !!f.optInRequired, trackedFields: f.trackedFields })) });
+  };
+  note('/', home.html);
+  let i = 1;
+  while (i < pages.length && timeLeft() > 6000) {
+    const batch = pages.slice(i, i + st.pace.batch);
+    const got = await Promise.all(batch.map(one));
+    got.forEach((g, k) => note(batch[k], g.html, g.why));
+    i += batch.length;
+    if (i < pages.length) await new Promise((res) => setTimeout(res, st.pace.gap));
+  }
+  return { domain, pages: out, blogSkipped: blog, total: pages.length, stoppedAt: i < pages.length ? i : 0 };
 }

@@ -4,6 +4,12 @@
 
 export const NEWS = [
   {
+    id: '2026-12-17-optin', date: '2026-12-17', audience: 'all', tag: 'Auto audits',
+    title: 'New auto audit: opt-in forms that block submissions',
+    what: 'Forms whose Submit button sits inside the opt-in field can stop working once Pathfinder adds its tracking fields. A new auto audit finds them on every published page (not the blog): likely not submitting (Critical), no Submit button (Critical), not tracked yet (Warning) or worked around by Pathfinder (Info). It starts off: an admin tests one website first, then switches it on. Results are on Auto audits \u2192 Opt-in forms, with totals and a CSV, and on each website\u2019s auto audit panel.',
+    where: ['<b>Walkthrough:</b> <b>Auto audits \u2192 📝 Opt-in forms</b>; admins: <b>Settings \u2192 🤖 Auto audits \u2192 Opt-in form blocking submissions \u2192 Test one website</b>.'],
+  },
+  {
     id: '2026-12-08-approved-names', date: '2026-12-08', audience: 'all', tag: 'Fixes',
     title: 'An approved business name closes the AI\u2019s items about it',
     what: 'A name added as <b>Correct for this website</b> (an abbreviation like \u201cHQD\u201d) now closes the AI\u2019s items that quote it (\u201cAI: text names a different business\u201d), straight away, and the AI is told it is this business\u2019s name on the next scan. Approved a name before today? Click <b>Edit</b> on it, then <b>Save</b>: the items it covers close as a False alarm, with your reason on them.',

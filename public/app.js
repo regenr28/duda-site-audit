@@ -3149,6 +3149,17 @@
         : !r ? '<div class="pf-big faint">—</div><div class="small faint">Not read yet.</div>'
         : `<div class="pf-big ${c ? 'wc-bad' : n ? 'wc-warn' : 'wc-ok'}">${n ? n : '✓'}</div><div class="small faint">${n ? `${n === 1 ? 'detail' : 'details'} not theirs${c ? ` · ${c} super critical` : ''}` : 'every detail matches'} · read ${esc(fmtWhen(r.at))}</div>`}</div>`;
   }
+  /** The opt-in form check's result for one website, in its auto audit panel. */
+  function optinBlock(r, pageLink) {
+    const o = r && r.optin; if (!o) return '';
+    return `<div class="op-site"><h3>📝 Opt-in forms <span class="small faint" style="font-weight:400">· ${esc(String(o.checked || 0))} form${o.checked === 1 ? '' : 's'} on ${esc(String(o.pages || 0))} page${o.pages === 1 ? '' : 's'} (blog left out) · ${esc(fmtWhen(o.at))}</span></h3>
+      ${o.forms.length ? `<ul class="wc-list">${o.forms.map((f) => `<li class="wc-item ${f.sev === 'critical' ? 'crit' : 'warn'}"><div class="wc-top"><span class="badge ${(OPT_STATUS[f.status] || [])[1] || ''}">${esc((OPT_STATUS[f.status] || [f.status])[0])}</span> <b>${esc(f.formTitle || '(no title)')}</b> <span class="small faint mono">${esc(f.formId ? '#' + f.formId : '')}</span></div>
+        <div class="small">Opt-in required: ${f.optInRequired ? 'yes' : 'no'} · tracked fields: ${esc((f.trackedFields || []).join(', ') || 'none')}</div>
+        <div class="small wc-pages">On ${f.pages.map(pageLink).join(', ')}${(f.pageN || f.pages.length) > f.pages.length ? ` <span class="faint">and ${(f.pageN || f.pages.length) - f.pages.length} more</span>` : ''}</div></li>`).join('')}</ul>`
+        : '<div class="note good">✅ No form problem found (Submit is outside the opt-in on every form).</div>'}
+      ${o.failed.length ? `<div class="small"><span class="badge sev-warning">Could not check</span> ${o.failed.slice(0, 10).map((f) => `${pageLink(f.path)} <span class="faint">(${esc(f.why)})</span>`).join(', ')}${o.failed.length > 10 ? ` and ${o.failed.length - 10} more` : ''}</div>` : ''}
+      <div class="small faint">Forms in popups or added by JavaScript may not be in the page HTML.</div></div>`;
+  }
   function watchSection(siteId, x) {
     if (!can('live.view')) return '';
     const W = prof.watch[siteId] || {}; const r = W.result;
@@ -3180,7 +3191,8 @@
       <div class="small faint wc-meta">Auto audited ${esc(fmtFull(new Date(r.at).toISOString()))}: read ${wcPlural(r.pages || 0, 'page')}${r.pub ? ` (last published ${esc(fmtFull(r.pub))})` : ''}${refLine ? ` · compared with: ${refLine}` : ''}</div>
       ${issues.length ? `<ul class="wc-list">${issues.map(row).join('')}</ul>
         <div class="small muted" style="margin-top:6px">Fix it in the Duda editor and publish: the website is read again automatically after every publish.</div>`
-        : '<div class="note good">✅ Nothing on the live website contradicts Business Info.</div>'}
+        : r.nobi ? '<div class="note unk">No Business Info in Duda to compare with: only the opt-in form check ran.</div>' : '<div class="note good">✅ Nothing on the live website contradicts Business Info.</div>'}
+      ${optinBlock(r, pageLink)}
       ${oks.length ? `<details class="wc-oks small"><summary>${wcPlural(oks.length, 'value')} marked not a problem</summary><ul>${oks.map((k) => `<li><span class="mono">${esc(k.replace(/^(\w+):/, '$1 · '))}</span>${canAct ? ` <button class="linkbtn" data-wcunok="${esc(k)}">Undo</button>` : ''}</li>`).join('')}</ul></details>` : ''}
     </section>`;
   }
@@ -6754,6 +6766,10 @@
         <label class="aa-switch"><input type="checkbox" id="aaOn" ${cfg.on ? 'checked' : ''} ${dis}> <b>${cfg.on ? 'On' : 'Off'}</b></label></div>
       <p class="muted">${esc(def.desc)}</p>
       <div class="small faint">${d.last && d.last.at ? `Last run ${esc(aaWhen(d.last.at))}${d.last.site && d.last.site.name ? ` \u00b7 last website: ${esc(d.last.site.name)}` : ''}` : 'Not run yet'}${d.next ? ` \u00b7 next ${esc(aaWhen(d.next))}` : ''}${d.summary ? ` \u00b7 ${esc(d.summary)}` : d.nextText && cfg.on ? ` \u00b7 ${esc(d.nextText)}` : ''}${cfg.by ? ` \u00b7 settings changed by ${esc(cfg.by)} ${esc(aaWhen(cfg.at))}` : ''}</div>
+      ${def.id === 'optin' ? `<section class="aa-sec"><h3>Test one website</h3>
+        <p class="small muted">Checks one website now, every page (not the blog) and every form, read only (no form is submitted) and without saving anything. Use it before switching the check on. Results: <a href="#/auto/optin">Auto audits \u2192 Opt-in forms</a>.</p>
+        <div class="row-gap"><input type="text" id="opTestDom" placeholder="www.example.com" aria-label="Website address"> <button class="btn" id="opTestGo" type="button">Test</button> <span class="small muted" id="opTestMsg"></span></div>
+        <div id="opTestOut"></div></section>` : ''}
       <section class="aa-sec"><h3>What it checks</h3>
         <div class="aa-tree">${def.checks.map((g) => { const all = g.kids.every((c) => on(c.k)); const some = g.kids.some((c) => on(c.k));
           return `<details class="aa-g" open><summary><label><input type="checkbox" data-aag="${esc(g.k)}" ${all ? 'checked' : ''} ${some && !all ? 'data-mixed="1"' : ''} ${dis}> <b>${esc(g.label)}</b></label> <span class="small faint">${g.kids.filter((c) => on(c.k)).length} of ${g.kids.length}</span></summary>
@@ -6788,7 +6804,7 @@
         <div class="aa-preview" id="aaPrev"></div>
         <div class="row-gap"><button class="btn" id="aaTest" type="button">Send me a test</button> <span class="small muted" id="aaTestOut"></span></div>
         </div></section>` : '<section class="aa-sec"><h3>Notifications</h3><p class="small muted">This one sends no messages: its results are in each website\u2019s audit or profile.</p></section>'}
-      ${edit ? `<div class="aa-save row-gap"><button class="btn primary" id="aaSave">Save</button> ${def.id === 'bizinfo' || def.id === 'editorial' || def.id === 'quiet' ? '<button class="btn" id="aaRun" type="button">Run now</button>' : ''} <span class="small muted" id="aaOut"></span></div>` : ''}`;
+      ${edit ? `<div class="aa-save row-gap"><button class="btn primary" id="aaSave">Save</button> ${def.id === 'bizinfo' || def.id === 'editorial' || def.id === 'optin' || def.id === 'quiet' ? '<button class="btn" id="aaRun" type="button">Run now</button>' : ''} <span class="small muted" id="aaOut"></span></div>` : ''}`;
     // Group boxes: ticking a group ticks every check in it; a half-ticked group shows as mixed.
     const syncGroup = (g) => { const kids = $$(`[data-g="${g}"]`, body); const box = $(`[data-aag="${g}"]`, body); if (!box) return;
       const n1 = kids.filter((k) => k.checked).length; box.checked = n1 === kids.length; box.indeterminate = n1 > 0 && n1 < kids.length;
@@ -6834,6 +6850,7 @@
       preview();
     }
     $('#aaOn', body).onchange = () => { $('#aaOn', body).nextElementSibling.textContent = $('#aaOn', body).checked ? 'On' : 'Off'; };
+    if ($('#opTestGo', body)) $('#opTestGo', body).onclick = () => optinTestRun(body);
     if ($('#aaSave', body)) $('#aaSave', body).onclick = async () => {
       const c = read();
       if (!c.days.length) { $('#aaOut', body).textContent = 'Tick at least one day (or switch it off).'; return; }
@@ -6849,6 +6866,24 @@
       } catch (e) { $('#aaOut', body).textContent = e.message; }
       $('#aaRun', body).disabled = false;
     };
+  }
+  /** Settings → Auto audits → Opt-in forms → Test one website: every page and form of one website, with its status. */
+  async function optinTestRun(body) {
+    const dom = $('#opTestDom', body).value.trim(); const msg = $('#opTestMsg', body); const out = $('#opTestOut', body);
+    if (!dom) { msg.textContent = 'Type a website address.'; return; }
+    $('#opTestGo', body).disabled = true; msg.textContent = 'Reading the website\u2026 (up to two minutes)'; out.innerHTML = '';
+    let r; try { r = await post('/api/watch', { op: 'optinTest', domain: dom }); } catch (e) { msg.textContent = e.message; $('#opTestGo', body).disabled = false; return; }
+    $('#opTestGo', body).disabled = false;
+    if (r.error) { msg.textContent = r.error; return; }
+    const forms = r.pages.flatMap((p) => (p.forms || []).map((f) => Object.assign({ path: p.path }, f)));
+    const bad = forms.filter((f) => OPT_STATUS[f.status]); const failed = r.pages.filter((p) => p.error);
+    msg.textContent = `${r.pages.length} page${r.pages.length === 1 ? '' : 's'} read${r.blogSkipped ? `, ${r.blogSkipped} blog page${r.blogSkipped === 1 ? '' : 's'} skipped` : ''}, ${forms.length} form${forms.length === 1 ? '' : 's'}: ${bad.length} with a problem, ${failed.length} page${failed.length === 1 ? '' : 's'} could not be checked.${r.stoppedAt ? ` Stopped at page ${r.stoppedAt} of ${r.total} (time limit).` : ''}`;
+    const badge = (st) => OPT_STATUS[st] ? `<span class="badge ${OPT_STATUS[st][1]}">${esc(OPT_STATUS[st][0])}</span>` : `<span class="badge sev-ok">${st === 'NO_OPT_IN' ? 'No opt-in (pass)' : 'OK'}</span>`;
+    out.innerHTML = `<div class="table-wrap"><table class="grid op-table"><thead><tr><th>Page</th><th>Form</th><th>Status</th><th>Opt-in required</th><th>Tracked fields</th></tr></thead><tbody>
+      ${r.pages.filter((p) => p.error || (p.forms || []).length).map((p) => p.error ? `<tr><td class="mono small">${esc(p.path)}</td><td colspan="4"><span class="badge sev-warning">Could not check</span> <span class="small">${esc(p.error)}</span></td></tr>`
+        : p.forms.map((f) => `<tr><td class="mono small">${esc(p.path)}</td><td>${esc(f.formTitle || '(no title)')}<div class="small faint mono">${esc(f.formId ? '#' + f.formId : '')}</div></td><td>${badge(f.status)} <span class="small faint mono">${esc(f.status)}</span></td><td>${f.optInRequired ? 'Yes' : 'No'}</td><td class="small">${esc((f.trackedFields || []).join(', ') || '\u2014')}</td></tr>`).join('')).join('')
+        || '<tr><td colspan="5" class="small muted">No forms found on its pages.</td></tr>'}</tbody></table></div>
+      <p class="small faint">Pages without a form are not listed. Forms in popups or added by JavaScript may not be in the page HTML.</p>`;
   }
   /** Settings → Online presence: the automatic monthly check, and who sees the suggestions. */
   async function drawPresenceSettings(body) {
@@ -9576,6 +9611,53 @@
     autoR.loading = false;
     if (route().name === 'auto') renderAuto(route().tab);
   }
+  // ---- Opt-in forms (Pathfinder): every website with a form problem, Critical first ----
+  const optR = { data: null, loading: false, error: '', sev: '', q: '' };
+  async function loadOptin() {
+    optR.loading = true;
+    try { optR.data = await api('/api/watch?op=optin'); optR.error = ''; } catch (e) { optR.error = e.message; }
+    optR.loading = false;
+    if (route().name === 'auto' && route().tab === 'optin') renderAuto('optin');
+  }
+  const OPT_STATUS = { AFFECTED: ['Likely not submitting', 'sev-critical'], NO_SUBMIT_BUTTON: ['No Submit button', 'sev-critical'], BROKEN_HTML_NOT_TRACKED: ['Submit inside the opt-in (not tracked yet)', 'sev-warning'], FIXED_BY_PATHFINDER: ['Submit inside the opt-in (Pathfinder works around it)', 'sev-info'] };
+  const optWhen = (t) => (t ? fmtWhen(t) : '\u2014');
+  function optinRows() {
+    const d = optR.data || { rows: [] }; const q = optR.q.toLowerCase();
+    return d.rows.filter((r) => (!optR.sev || r.sev === optR.sev) && (!q || [r.name, r.domain, r.formTitle, r.formId, r.pages.join(' ')].join(' ').toLowerCase().includes(q)));
+  }
+  function optinTabHtml() {
+    if (optR.error) return `<div class="note bad">${esc(optR.error)}</div>`;
+    const d = optR.data; if (!d) return '<div class="empty">Loading\u2026</div>';
+    const rows = optinRows();
+    const tiles = [['Sites scanned', d.scanned], ['Sites affected', d.sitesAffected], ['Forms affected', d.formsAffected], ['Pages that failed', d.pagesFailed + (d.sitesNotRead ? ` + ${d.sitesNotRead} websites` : '')]];
+    return `${!d.on ? `<div class="note unk">This check is off. Test one website first in <a href="#/settings/autoaudits/optin">Settings \u2192 Auto audits \u2192 Opt-in forms</a>, then switch it on: every website is read once more for its forms.</div>` : ''}
+      <div class="op-tiles">${tiles.map(([l, n]) => `<div class="panel op-tile"><div class="op-n">${esc(String(n))}</div><div class="small muted">${esc(l)}</div></div>`).join('')}</div>
+      <div class="ar-filters row-gap"><input type="search" id="opQ" placeholder="Search websites, forms, pages\u2026" value="${esc(optR.q)}">
+        <select id="opSev"><option value="">Every status</option><option value="critical" ${optR.sev === 'critical' ? 'selected' : ''}>Critical</option><option value="warning" ${optR.sev === 'warning' ? 'selected' : ''}>Warning</option><option value="info" ${optR.sev === 'info' ? 'selected' : ''}>Info</option></select>
+        <button class="btn sm" id="opCsv" ${d.rows.length || d.failed.length ? '' : 'disabled'}>\u2b07 CSV</button><span class="small muted">${rows.length} form${rows.length === 1 ? '' : 's'}</span></div>
+      ${rows.length ? `<div class="table-wrap"><table class="grid op-table"><thead><tr><th>Website</th><th>Page</th><th>Form</th><th>Status</th><th>Opt-in required</th><th>Tracked fields</th><th>Last scanned</th></tr></thead><tbody>
+        ${rows.map((r) => `<tr><td><b>${esc(r.name || r.domain)}</b><div class="small"><a href="https://${esc(r.domain)}" target="_blank" rel="noopener">${esc(r.domain)} \u2197</a></div></td>
+          <td>${r.pages.slice(0, 3).map((p) => `<div><a class="mono small" href="https://${esc(r.domain)}${esc(p)}" target="_blank" rel="noopener">${esc(p)}</a></div>`).join('')}${(r.pageN || r.pages.length) > 3 ? `<div class="small faint">and ${(r.pageN || r.pages.length) - 3} more</div>` : ''}</td>
+          <td>${esc(r.formTitle || '(no title)')}<div class="small faint mono">${esc(r.formId ? '#' + r.formId : '')}</div></td>
+          <td><span class="badge ${(OPT_STATUS[r.status] || [])[1] || ''}">${esc((OPT_STATUS[r.status] || [r.status])[0])}</span></td>
+          <td>${r.optInRequired ? 'Yes' : 'No'}</td><td class="small">${esc((r.trackedFields || []).join(', ') || '\u2014')}</td><td class="small">${esc(optWhen(r.at))}</td></tr>`).join('')}</tbody></table></div>`
+        : `<div class="empty">${d.scanned ? 'No form problems on the websites checked so far.' : 'No website has been checked for opt-in forms yet.'}</div>`}
+      ${d.failed.length || d.notRead.length ? `<details class="panel op-failed"><summary><b>Could not check</b> <span class="small muted">${d.failed.length} page${d.failed.length === 1 ? '' : 's'}${d.notRead.length ? `, ${d.notRead.length} website${d.notRead.length === 1 ? '' : 's'} whose home page did not open` : ''} (not counted as a pass)</span></summary>
+        <ul class="small">${d.failed.slice(0, 200).map((f) => `<li>${esc(f.name || f.domain)} \u00b7 <span class="mono">${esc(f.path)}</span> \u2014 ${esc(f.why)}</li>`).join('')}${d.notRead.slice(0, 100).map((f) => `<li><a href="#/dr/${esc(f.siteId)}">${esc(f.siteId)}</a> \u2014 ${esc(f.why)}</li>`).join('')}</ul></details>` : ''}
+      <p class="small muted">${esc(d.limit)} Read only: no form is ever submitted.</p>`;
+  }
+  function bindOptinTab() {
+    if ($('#opQ')) $('#opQ').oninput = (e) => { optR.q = e.target.value; clearTimeout(optR.t); optR.t = setTimeout(() => { renderAuto('optin'); const q = $('#opQ'); if (q) { q.focus(); q.setSelectionRange(q.value.length, q.value.length); } }, 250); };
+    if ($('#opSev')) $('#opSev').onchange = (e) => { optR.sev = e.target.value; renderAuto('optin'); };
+    if ($('#opCsv')) $('#opCsv').onclick = () => {
+      const d = optR.data; const q = (v) => '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"';
+      const rows = [['Site name', 'Domain', 'Page URL', 'Form title', 'Form ID', 'Status', 'Severity', 'Opt-in required', 'Tracked fields', 'Last scanned']];
+      d.rows.forEach((r) => r.pages.forEach((p) => rows.push([r.name, r.domain, `https://${r.domain}${p}`, r.formTitle, r.formId, r.status, r.sev, r.optInRequired ? 'Yes' : 'No', (r.trackedFields || []).join(' '), r.at ? new Date(r.at).toISOString() : ''])));
+      d.failed.forEach((f) => rows.push([f.name, f.domain, `https://${f.domain}${f.path}`, '', '', 'COULD_NOT_CHECK', '', '', '', f.at ? new Date(f.at).toISOString() : '']));
+      const blob = new Blob(['\ufeff' + rows.map((r) => r.map(q).join(',')).join('\r\n')], { type: 'text/csv' });
+      const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `opt-in-forms-${new Date().toISOString().slice(0, 10)}.csv`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+    };
+  }
   function renderAuto(tab) {
     if (!can('live.view')) { $('#view').innerHTML = '<div class="empty">Your role does not include DR Websites.</div>'; return; }
     if (!autoR.data && !autoR.loading && !autoR.error) loadAuto();
@@ -9585,7 +9667,8 @@
     const bizSites = d.sites.map((x) => Object.assign({}, x, { issues: x.issues.filter((i) => !isStock(i)) })).filter((x) => x.issues.length);
     const edSites = d.sites.map((x) => Object.assign({}, x, { issues: x.issues.filter(isStock) })).filter((x) => x.issues.length);
     const domSites = ((live.data && live.data.sites) || []).filter((x) => x.dom && domProblem(x.dom));
-    const tabs = [['bizinfo', '🔎 Business Info', bizSites.length], ['editorial', '📷 Editorial photos', edSites.length], ['domains', '🌐 Domains', live.data ? domSites.length : '…'], ['quiet', '📭 Forms gone quiet', ''], ['seo', '🔍 SEO websites', '']];
+    if (tab === 'optin' && !optR.data && !optR.loading && !optR.error) loadOptin();
+    const tabs = [['bizinfo', '🔎 Business Info', bizSites.length], ['editorial', '📷 Editorial photos', edSites.length], ['optin', '📝 Opt-in forms', optR.data ? optR.data.formsAffected : ''], ['domains', '🌐 Domains', live.data ? domSites.length : '…'], ['quiet', '📭 Forms gone quiet', ''], ['seo', '🔍 SEO websites', '']];
     const head = `<div class="page-head"><div><h1>Auto audits</h1><div class="muted">What the automatic checks found on the live websites, kept apart from the Audits tab (audits done by hand). ${d.read ? `${d.read} websites read so far.` : ''}</div></div>
       <div class="row-gap"><button class="btn" id="arRefresh" ${autoR.loading ? 'disabled' : ''}>${autoR.loading ? 'Loading\u2026' : '\u21bb Refresh'}</button> <a class="btn ghost" href="#/settings/autoaudits">\u2699 Settings</a></div></div>
       <div class="tabs ar-tabs" role="tablist">${tabs.map(([k, l, n]) => `<a role="tab" class="tab${k === tab ? ' on' : ''}" href="#/auto/${k}" aria-selected="${k === tab}">${l}${n !== '' ? ` <span class="ar-n">${n}</span>` : ''}</a>`).join('')}</div>`;
@@ -9625,12 +9708,15 @@
         <p class="small muted">Registrations running out, and the daily report: <a href="#/live/trends">Domain monitoring</a>.</p>`;
     } else if (tab === 'quiet') {
       body = `<div class="panel ar-link"><p>Websites whose forms have gone quiet are listed in <b>Lead analysis</b>, with how long and how often they usually get enquiries.</p><a class="btn primary" href="#/analysis/quiet">Open Forms gone quiet</a></div>`;
+    } else if (tab === 'optin') {
+      body = optinTabHtml();
     } else if (tab === 'seo') {
       body = `<div class="panel ar-link"><p>The SEO websites get a full audit after each publish. Their results are full audits: open them from the SEO websites list, or on the Audits tab with the <b>Audited: auto audited</b> filter.</p>
         <div class="row-gap"><a class="btn primary" href="#/live/seo">Open SEO websites</a> <button class="btn" id="arSeoAudits">Their audits</button></div></div>`;
     }
     $('#view').innerHTML = head + body;
-    $('#arRefresh').onclick = () => { loadAuto(); if (tab === 'domains') loadLive(false).then(() => renderAuto(tab)); };
+    $('#arRefresh').onclick = () => { loadAuto(); if (tab === 'domains') loadLive(false).then(() => renderAuto(tab)); if (tab === 'optin') loadOptin(); };
+    if (tab === 'optin') bindOptinTab();
     if ($('#arQ')) $('#arQ').oninput = (e) => { autoR.q = e.target.value; clearTimeout(autoR.t); autoR.t = setTimeout(() => { renderAuto(tab); const q = $('#arQ'); if (q) { q.focus(); q.setSelectionRange(q.value.length, q.value.length); } }, 250); };
     if ($('#arType')) $('#arType').onchange = (e) => { autoR.type = e.target.value; renderAuto(tab); };
     if ($('#arSev')) $('#arSev').onchange = (e) => { autoR.sev = e.target.value; renderAuto(tab); };

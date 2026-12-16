@@ -2580,3 +2580,12 @@ table.findings .st-when .sw-add { color: var(--muted); }
 .out-src-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-top: 8px; }
 .out-src-grid > div > div { margin-top: 2px; overflow-wrap: anywhere; }
 @media (max-width: 640px) { .out-src-grid { grid-template-columns: 1fr; } }
+/* Opt-in forms (update 247) */
+.op-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin: 4px 0 14px; }
+.op-tile { padding: 12px 14px; }
+.op-n { font-size: 24px; font-weight: 650; line-height: 1.1; }
+.op-table td { vertical-align: top; }
+.op-failed { margin-top: 12px; padding: 10px 14px; }
+.op-failed ul { margin: 8px 0 0; padding-left: 18px; }
+.op-site { margin-top: 14px; display: grid; gap: 6px; }
+.op-site h3 { margin: 0; font-size: 15px; }
