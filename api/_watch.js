@@ -1064,8 +1064,8 @@ export async function optinTest(domainIn, timeLeft) {
  * being read now, the next ones in line, and those waiting for their publishing to go quiet.
  */
 export async function optinProgress() {
-  const [sites, [sumRaw, nowRaw, partId], st] = await Promise.all([liveList(), redis(['HGETALL', WSUM], ['GET', WNOW], ['GET', WPARTID]), runSettings()]);
-  const sums = parseSum(sumRaw); const at = Date.now();
+  const [sites, [sumRaw, nowRaw, partId, byRaw], st] = await Promise.all([liveList(), redis(['HGETALL', WSUM], ['GET', WNOW], ['GET', WPARTID], ['HGETALL', P + 'pubby']), runSettings()]);
+  const sums = parseSum(sumRaw); const at = Date.now(); const pubby = parseSum(byRaw);
   const byId = new Map(sites.map((x) => [x.id, x]));
   const checked = sites.filter((x) => (sums[x.id] || {}).ov).map((x) => { const v = sums[x.id];
     const notRead = v.err && v.ek !== 'nobi';
@@ -1076,9 +1076,38 @@ export async function optinProgress() {
   const due = st.optOn ? dueOrder(sites, sums, at, st) : [];
   const next = due.slice(0, 30).map((x) => ({ id: x.id, name: x.name, domain: x.domain, why: x.id === partId ? 'carrying on where it stopped' : WHY[x.r] || '' }));
   const quiet = st.pubDelayMs ? sites.filter((x) => { const v = sums[x.id]; const t = Date.parse(x.pub) || 0; return v && v.at && t > (v.pubAt || 0) && at - t < st.pubDelayMs; })
-    .map((x) => ({ id: x.id, name: x.name, domain: x.domain, pub: x.pub, readyAt: (Date.parse(x.pub) || 0) + st.pubDelayMs })).sort((a, b) => a.readyAt - b.readyAt) : [];
+    .map((x) => ({ id: x.id, name: x.name, domain: x.domain, pub: x.pub, by: (pubby[x.id] || {}).by || '', readyAt: (Date.parse(x.pub) || 0) + st.pubDelayMs })).sort((a, b) => a.readyAt - b.readyAt) : [];
   const n = jparse(nowRaw);
   return { total: sites.length, checkedN: checked.filter((x) => x.current).length, clean: checked.filter((x) => x.state === 'clean').length, checked,
     now: n ? { id: n.id, name: n.name || (byId.get(String(n.id)) || {}).name || '', domain: n.domain, i: n.i, n: n.n, at: n.at } : null,
     next, pending: due.length, quiet, delayH: st.pubDelayMs / 3600000 };
+}
+
+/**
+ * Websites published lately, for the Business Info, Editorial photos and Domains tabs: who published
+ * each one (from the Duda webhook), which are waiting for their publishing to go quiet, which are
+ * in line to be read, and which were read again after their publish.
+ */
+export async function pubQueue({ days = 7 } = {}) {
+  const [sites, [sumRaw, byRaw, partId], st] = await Promise.all([liveList(), redis(['HGETALL', WSUM], ['HGETALL', P + 'pubby'], ['GET', WPARTID]), runSettings()]);
+  const sums = parseSum(sumRaw); const at = Date.now();
+  const pubby = {}; for (let i = 0; byRaw && i < byRaw.length; i += 2) { const v = jparse(byRaw[i + 1]); if (v) pubby[byRaw[i]] = v; }
+  const since = at - days * 86400000;
+  const recent = sites.filter((x) => (Date.parse(x.pub) || 0) > since);
+  // Published before the app kept "who" in one place: the website's own event feed may still say.
+  const missing = recent.filter((x) => !pubby[x.id] || Date.parse(pubby[x.id].at) < (Date.parse(x.pub) || 0) - 60000).slice(0, 80);
+  if (missing.length) {
+    const feeds = await redis(...missing.map((x) => ['LRANGE', P + 'sitefeed:' + x.id, 0, 19])).catch(() => []);
+    missing.forEach((x, k) => { const e = (feeds[k] || []).map((r) => jparse(r)).find((r) => r && r.type === 'PUBLISH'); if (e && e.by) pubby[x.id] = { at: e.at, by: e.by }; });
+  }
+  const byFor = (x) => { const p = pubby[x.id]; return p && Math.abs((Date.parse(p.at) || 0) - (Date.parse(x.pub) || 0)) < 6 * 3600000 ? p.by : (p && !x.pub ? p.by : ''); };
+  const delay = st.pubDelayMs || 0;
+  const rows = recent.map((x) => { const v = sums[x.id] || {}; const t = Date.parse(x.pub) || 0;
+    const readAfter = v.at && t <= (v.pubAt || 0);
+    const state = readAfter ? 'read' : delay && at - t < delay ? 'quiet' : 'queued';
+    return { id: x.id, name: x.name, domain: x.domain, pub: x.pub, by: byFor(x), state, readyAt: state === 'quiet' ? t + delay : 0, readAt: readAfter ? v.at : 0, reading: x.id === partId }; })
+    .sort((a, b) => (Date.parse(b.pub) || 0) - (Date.parse(a.pub) || 0));
+  const byId = {}; sites.forEach((x) => { if (x.pub) byId[x.id] = { pub: x.pub, by: byFor(x) }; });
+  return { delayH: delay / 3600000, days, quiet: rows.filter((r) => r.state === 'quiet').sort((a, b) => a.readyAt - b.readyAt),
+    queued: rows.filter((r) => r.state === 'queued'), read: rows.filter((r) => r.state === 'read'), byId };
 }

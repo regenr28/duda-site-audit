@@ -2600,3 +2600,13 @@ table.findings .st-when .sw-add { color: var(--muted); }
 .op-list-head input[type=search] { flex: 1 1 200px; max-width: 280px; }
 .op-list-scroll { max-height: 420px; overflow: auto; }
 .op-h { margin: 18px 0 8px; font-size: 15px; }
+
+/* Settings → Duda webhook log */
+.hk-bars { display: flex; align-items: flex-end; gap: 2px; height: 90px; padding: 6px 0; border-bottom: 1px solid var(--line, #ddd); }
+.hk-bar { flex: 1; height: 100%; display: flex; align-items: flex-end; }
+.hk-bar span { display: block; width: 100%; background: var(--accent, #3b6fd8); border-radius: 3px 3px 0 0; min-height: 0; }
+.hk-bar:hover span { opacity: .75; }
+.hk-axis { display: flex; justify-content: space-between; margin: 4px 0 10px; }
+.hk-kv { display: inline-block; margin-right: 8px; }
+.hk-types td.num, .hk-types th.num, .hk-hours .num { text-align: right; }
+.hk-hours { margin-bottom: 12px; }

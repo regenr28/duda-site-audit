@@ -4,6 +4,18 @@
 
 export const NEWS = [
   {
+    id: '2026-12-18-hooklog', date: '2026-12-18', audience: 'admin', tag: 'Settings',
+    title: 'Duda webhook log: see every notice Duda sends the app',
+    what: 'Every notice Duda sends (a publish, a comment, a form sent, a domain change and so on) is now listed with what it means, the website, who did it and when. There is a count of each kind for the last 24 hours and 7 days, and a chart of the last 48 hours hour by hour, so a sudden burst is easy to spot. Search, filter by kind, and download a CSV. Form contents and comment text are never kept there.',
+    where: ['<b>Walkthrough:</b> <b>Settings \u2192 🪝 Duda webhook log</b>.'],
+  },
+  {
+    id: '2026-12-18-published-by', date: '2026-12-18', audience: 'all', tag: 'Auto audits',
+    title: 'Who published each website, and when it is read again',
+    what: 'The Business Info and Editorial photos tabs now list every website published in the last 7 days: waiting for its quiet hours, in line to be read, or already read again, with who published it. Each website card says when it was last published and by whom, and the Domains tab shows the same. The Opt-in forms waiting list now says who published too.',
+    where: ['<b>Walkthrough:</b> <b>Auto audits \u2192 🔎 Business Info</b>, <b>📷 Editorial photos</b> or <b>🌐 Domains</b>.'],
+  },
+  {
     id: '2026-12-17-optin-progress', date: '2026-12-17', audience: 'all', tag: 'Auto audits',
     title: 'Opt-in forms: see the progress, the clean websites, and what is next',
     what: 'The Opt-in forms tab now shows how many websites are checked out of all of them, the one being checked now, the next ones in line, and every website checked: clean, with problems, or not fully checked. It refreshes itself every minute. After a website is published, it is checked again once 4 hours pass with no further publish.',

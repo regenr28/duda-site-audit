@@ -97,6 +97,8 @@ async function handler(req, res) {
           sitesAffected: new Set(rows.filter((x) => x.sev !== 'info').map((x) => x.siteId)).size, formsAffected: rows.filter((x) => x.sev !== 'info').length,
           pagesFailed: failed.length, sitesNotRead: notRead.length, rows, failed, notRead: notRead.slice(0, 200), limit: OPTIN_LIMIT });
       }
+      // Websites published lately: who published each, and where it is in the reading (Business Info, Editorial photos, Domains tabs).
+      if (req.query.op === 'pubqueue') { const { pubQueue } = await import('./_watch.js'); return res.status(200).json(await pubQueue({ days: Math.min(30, Math.max(1, Number(req.query.days) || 7)) })); }
       if (req.query.op === 'results') {
         const { WSUM } = await import('./_watch.js');
         const [raw] = await redis(['HGETALL', WSUM]);

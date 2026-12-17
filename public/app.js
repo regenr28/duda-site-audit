@@ -6583,6 +6583,7 @@
     ['exceptions', '🚫 Audit exceptions', () => can('exempt.global')],
     ['stock', '📷 Editorial photos', () => true],
     ['security', '🛡 Security log', () => true],
+    ['webhooks', '🪝 Duda webhook log', () => can('duda.setup')],
     // Only while moving the app to a new home (COPY_FROM_URL / COPY_FROM_TOKEN set), and only the owner.
     ['move', '📦 Move data in', () => !!(state.superAdmin && state.config && state.config.copyFrom)],
   ];
@@ -6950,6 +6951,7 @@
     const body = $('#setBody');
     if (cur === 'team') return drawTeamPage(body);
     if (cur === 'security') return drawSecurity(body);
+    if (cur === 'webhooks') return drawHookLog(body);
     if (cur === 'exceptions') return drawExceptionSets(body);
     if (cur === 'stock') return drawStockList(body);
     if (cur === 'autoaudits') return sub ? drawAutoAudit(body, sub) : drawAutoAudits(body);
@@ -6981,6 +6983,66 @@
         ${row('Live updates', !!c.realtime, 'Connected', 'Not connected')}
         <p class="small muted" style="margin-top:12px">Google Analytics and Search Console are then added to each website from its profile (Analytics → Add custom analytics).</p>`;
     }
+  }
+
+  // ---------- Duda webhook log: every event Duda sends the app ----------
+  const hookR = { ev: null, cnt: null, type: '', q: '', show: 200, err: '', open: {} };
+  async function drawHookLog(root) {
+    root.innerHTML = '<h2>Duda webhook log</h2><div class="empty">Loading\u2026</div>';
+    try {
+      const [ev, cnt] = await Promise.all([api('/api/dudahook?op=events&limit=5000'), api('/api/dudahook?op=counts&days=7')]);
+      hookR.ev = ev; hookR.cnt = cnt; hookR.err = '';
+    } catch (e) { hookR.err = e.message; }
+    drawHookLogBody(root);
+  }
+  function drawHookLogBody(root) {
+    if (hookR.err) { root.innerHTML = `<h2>Duda webhook log</h2><div class="note bad">${esc(hookR.err)}</div>`; return; }
+    const ev = hookR.ev, cnt = hookR.cnt, info = ev.info || {};
+    const now = Date.now();
+    const per = {}; (cnt.hours || []).forEach((h) => { const t = Date.parse(h.at); const o = per[h.type] || (per[h.type] = { d1: 0, d7: 0 }); o.d7 += h.n; if (now - t < 86400000) o.d1 += h.n; });
+    const last = {}; ev.rows.forEach((e) => { if (!last[e.type]) last[e.type] = e.rx || e.t; });
+    const types = [...new Set([...Object.keys(info), ...Object.keys(per)])].sort((a, b) => ((per[b] || {}).d7 || 0) - ((per[a] || {}).d7 || 0));
+    // Per hour, last 48 hours, in the viewer's own time.
+    const hours = []; for (let i = 47; i >= 0; i--) { const t = new Date(now - i * 3600000); t.setUTCMinutes(0, 0, 0); hours.push({ t: t.getTime(), n: 0, by: {} }); }
+    const hIdx = new Map(hours.map((h, i) => [h.t, i]));
+    (cnt.hours || []).forEach((h) => { const i = hIdx.get(Date.parse(h.at)); if (i != null) { hours[i].n += h.n; hours[i].by[h.type] = (hours[i].by[h.type] || 0) + h.n; } });
+    const maxH = Math.max(1, ...hours.map((h) => h.n));
+    const q = hookR.q.toLowerCase();
+    const rows = ev.rows.filter((e) => (!hookR.type || e.type === hookR.type) && (!q || [e.type, e.site, e.name, e.domain, e.by, nameOf(e.by, ''), JSON.stringify(e.d || {})].join(' ').toLowerCase().includes(q)));
+    const who = (e) => (e.by ? esc(nameOf(e.by, e.by)) : '<span class="faint">\u2014</span>');
+    const det = (d) => Object.entries(d || {}).map(([k, v]) => `<span class="hk-kv"><span class="faint">${esc(k.replace(/_/g, ' '))}</span> ${esc(String(v))}</span>`).join(' ');
+    const hl = (h) => new Date(h.t).toLocaleString(undefined, { weekday: 'short', hour: 'numeric' });
+    root.innerHTML = `<h2>Duda webhook log</h2>
+      <p class="muted">Every notice Duda sends the app (a webhook): what happened, on which website, who did it, and when. Duda sends these by itself. The app never asks for them and never publishes anything. The last ${esc(String(ev.kept))} events are kept${ev.oldest ? `, back to ${esc(fmtWhen(Date.parse(ev.oldest)))}` : ''}. Form contents and comment text are never kept here.</p>
+      <h3>What Duda sends</h3>
+      <div class="table-wrap"><table class="grid hk-types"><thead><tr><th>Event</th><th>What it means</th><th class="num">24 hours</th><th class="num">7 days</th><th>Last received</th></tr></thead><tbody>
+        ${types.map((t) => `<tr><td><button class="linkbtn mono small" data-hktype="${esc(t)}">${esc(t)}</button></td><td class="small">${esc(info[t] || 'Not used by the app yet')}</td><td class="num">${(per[t] || {}).d1 || 0}</td><td class="num">${(per[t] || {}).d7 || 0}</td><td class="small">${last[t] ? esc(fmtWhen(Date.parse(last[t]))) : '<span class="faint">\u2014</span>'}</td></tr>`).join('')}</tbody></table></div>
+      <h3>Per hour, last 48 hours</h3>
+      <div class="hk-bars" role="img" aria-label="Events received per hour">${hours.map((h) => `<div class="hk-bar" title="${esc(hl(h))}: ${h.n} event${h.n === 1 ? '' : 's'}${h.n ? ' \u2014 ' + esc(Object.entries(h.by).map(([k, v]) => `${k} ${v}`).join(', ')) : ''}"><span style="height:${Math.max(h.n ? 3 : 0, Math.round((h.n / maxH) * 100))}%"></span></div>`).join('')}</div>
+      <div class="hk-axis small faint"><span>${esc(hl(hours[0]))}</span><span>busiest hour: ${maxH === 1 && !hours.some((h) => h.n) ? 'none' : maxH}</span><span>${esc(hl(hours[47]))}</span></div>
+      <details class="small hk-hours"><summary>Busiest hours as a table</summary><table class="grid"><thead><tr><th>Hour</th><th class="num">Events</th><th>Which</th></tr></thead><tbody>
+        ${hours.filter((h) => h.n).sort((a, b) => b.n - a.n).slice(0, 15).map((h) => `<tr><td>${esc(hl(h))}</td><td class="num">${h.n}</td><td class="small">${esc(Object.entries(h.by).map(([k, v]) => `${k} ${v}`).join(', '))}</td></tr>`).join('') || '<tr><td colspan="3" class="faint">Nothing received.</td></tr>'}</tbody></table></details>
+      <h3>Events</h3>
+      <div class="ar-filters row-gap"><select id="hkType"><option value="">Every event</option>${Object.keys(ev.types).sort().map((t) => `<option value="${esc(t)}" ${hookR.type === t ? 'selected' : ''}>${esc(t)} (${ev.types[t]})</option>`).join('')}</select>
+        <input type="search" id="hkQ" placeholder="Search websites, people\u2026" value="${esc(hookR.q)}">
+        <button class="btn sm" id="hkCsv" ${rows.length ? '' : 'disabled'}>\u2b07 CSV</button> <button class="btn sm ghost" id="hkRe">\u21bb Refresh</button>
+        <span class="small muted">${rows.length} event${rows.length === 1 ? '' : 's'}</span></div>
+      ${rows.length ? `<div class="table-wrap"><table class="grid hk-ev"><thead><tr><th>When</th><th>Event</th><th>Website</th><th>Who</th><th>Details</th></tr></thead><tbody>
+        ${rows.slice(0, hookR.show).map((e) => `<tr><td class="small" title="Happened ${esc(e.t || '')}, received ${esc(e.rx || '')}">${esc(fmtWhen(Date.parse(e.t || e.rx)))}</td><td><span class="mono small">${esc(e.type)}</span><div class="small faint">${esc(info[e.type] || '')}</div></td>
+          <td>${e.name || e.domain ? `<a href="#/dr/${esc(e.site)}">${esc(e.name || e.domain)}</a><div class="small faint">${esc(e.domain || '')}</div>` : `<span class="mono small">${esc(e.site)}</span>`}</td><td class="small">${who(e)}</td><td class="small">${det(e.d)}</td></tr>`).join('')}</tbody></table></div>
+        ${rows.length > hookR.show ? `<button class="btn sm" id="hkMore">Show more (${rows.length - hookR.show} left)</button>` : ''}`
+        : `<div class="empty">${ev.kept ? 'No events match.' : 'No events recorded yet. They appear here from the next thing Duda sends (a publish, a comment, a form).'}</div>`}`;
+    $$('[data-hktype]').forEach((b) => (b.onclick = () => { hookR.type = b.dataset.hktype; hookR.show = 200; drawHookLogBody(root); }));
+    $('#hkType').onchange = (e) => { hookR.type = e.target.value; hookR.show = 200; drawHookLogBody(root); };
+    $('#hkQ').oninput = (e) => { hookR.q = e.target.value; clearTimeout(hookR.t); hookR.t = setTimeout(() => { drawHookLogBody(root); const x = $('#hkQ'); if (x) { x.focus(); x.setSelectionRange(x.value.length, x.value.length); } }, 250); };
+    $('#hkRe').onclick = () => drawHookLog(root);
+    if ($('#hkMore')) $('#hkMore').onclick = () => { hookR.show += 300; drawHookLogBody(root); };
+    if ($('#hkCsv')) $('#hkCsv').onclick = () => {
+      const qq = (v) => '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"';
+      const out = [['Happened', 'Received', 'Event', 'Meaning', 'Website', 'Domain', 'Duda site ID', 'Who', 'Details']].concat(rows.map((e) => [e.t, e.rx, e.type, info[e.type] || '', e.name, e.domain, e.site, e.by ? nameOf(e.by, e.by) : '', Object.entries(e.d || {}).map(([k, v]) => `${k}=${v}`).join('; ')]));
+      const blob = new Blob(['\ufeff' + out.map((r) => r.map(qq).join(',')).join('\r\n')], { type: 'text/csv' });
+      const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `duda-webhooks-${new Date().toISOString().slice(0, 10)}.csv`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+    };
   }
 
   // ---------- the Team page ----------
@@ -9611,6 +9673,45 @@
     autoR.loading = false;
     if (route().name === 'auto') renderAuto(route().tab);
   }
+  // ---- Published lately: who published each website, and where it is in the reading ----
+  const pubR = { data: null, loading: false, error: '', at: 0 };
+  async function loadPub() {
+    pubR.loading = true;
+    try { pubR.data = await api('/api/watch?op=pubqueue&days=7'); pubR.error = ''; pubR.at = Date.now(); } catch (e) { pubR.error = e.message; }
+    pubR.loading = false;
+    if (route().name === 'auto' && /^(bizinfo|editorial|domains)$/.test(route().tab)) renderAuto(route().tab);
+  }
+  const pubWho = (by) => (by ? esc(nameOf(by, by)) : '<span class="faint">someone (not recorded)</span>');
+  /** "Published 2 hours ago by Ana", for a website card or row. */
+  function pubLine(id) {
+    const p = pubR.data && pubR.data.byId && pubR.data.byId[id];
+    return p ? `Published ${esc(fmtWhen(Date.parse(p.pub)))}${p.by ? ` by <b>${esc(nameOf(p.by, p.by))}</b>` : ''}` : '';
+  }
+  function pubPanelHtml(what) {
+    const d = pubR.data;
+    if (pubR.error) return `<div class="note bad small">${esc(pubR.error)}</div>`;
+    if (!d) return '<div class="panel op-prog small muted">Loading the websites published lately\u2026</div>';
+    const site = (x) => `<a href="#/dr/${esc(x.id)}/auto-audit">${esc(x.name || x.domain)}</a> <span class="faint small">${esc(x.domain || '')}</span>`;
+    const pub = (x) => `published ${esc(fmtWhen(Date.parse(x.pub)))} by ${pubWho(x.by)}`;
+    return `<div class="panel op-prog">
+      <div class="op-prog-top"><b>Published in the last ${d.days} days</b> <span class="small muted">\u00b7 every publish is read again for ${esc(what)}${d.delayH ? ` once the website has had ${esc(String(d.delayH))} quiet hours with no new publish` : ' as soon as it can'} \u00b7 this list refreshes itself every minute</span></div>
+      <div class="op-cols">
+        ${d.delayH ? `<details class="op-col" ${d.quiet.length ? 'open' : ''}><summary><b>Published, read again after ${esc(String(d.delayH))} quiet hours</b> <span class="small muted">${d.quiet.length}</span></summary>
+          <ul class="small">${d.quiet.slice(0, 50).map((x) => `<li>${site(x)} <span class="faint">\u2014 ${pub(x)}; read after ${esc(fmtWhen(x.readyAt))} unless published again</span></li>`).join('') || '<li class="faint">None right now.</li>'}</ul>${d.quiet.length > 50 ? `<div class="small faint">and ${d.quiet.length - 50} more</div>` : ''}</details>` : ''}
+        <details class="op-col" ${d.queued.length ? 'open' : ''}><summary><b>In line to be read now</b> <span class="small muted">${d.queued.length}</span></summary>
+          <ul class="small">${d.queued.slice(0, 50).map((x) => `<li>${site(x)}${x.reading ? ' <b>\u25cf reading</b>' : ''} <span class="faint">\u2014 ${pub(x)}</span></li>`).join('') || '<li class="faint">None right now.</li>'}</ul>${d.queued.length > 50 ? `<div class="small faint">and ${d.queued.length - 50} more</div>` : ''}</details>
+        <details class="op-col"><summary><b>Read again after their publish</b> <span class="small muted">${d.read.length}</span></summary>
+          <ul class="small">${d.read.slice(0, 100).map((x) => `<li>${site(x)} <span class="faint">\u2014 ${pub(x)}; read ${esc(fmtWhen(x.readAt))}</span></li>`).join('') || '<li class="faint">None yet.</li>'}</ul>${d.read.length > 100 ? `<div class="small faint">and ${d.read.length - 100} more</div>` : ''}</details>
+      </div></div>`;
+  }
+  /** Domains tab: the websites published lately and who published them (a publish can change what a domain shows). */
+  function domPubHtml() {
+    const d = pubR.data; if (!d) return '';
+    const all = [].concat(d.quiet, d.queued, d.read).sort((a, b) => (Date.parse(b.pub) || 0) - (Date.parse(a.pub) || 0));
+    return `<details class="panel op-prog" ${all.length ? '' : ''}><summary><b>Published in the last ${d.days} days</b> <span class="small muted">${all.length} website${all.length === 1 ? '' : 's'}, with who published each</span></summary>
+      ${all.length ? `<div class="table-wrap"><table class="grid"><thead><tr><th>Website</th><th>Domain</th><th>Published</th><th>By</th></tr></thead><tbody>${all.slice(0, 200).map((x) => `<tr><td><a href="#/dr/${esc(x.id)}">${esc(x.name || x.domain)}</a></td><td class="small"><a href="https://${esc(x.domain)}" target="_blank" rel="noopener">${esc(x.domain)} \u2197</a></td><td class="small">${esc(fmtWhen(Date.parse(x.pub)))}</td><td class="small">${pubWho(x.by)}</td></tr>`).join('')}</tbody></table></div>` : '<div class="small faint">No website published in this time.</div>'}</details>`;
+  }
+  setInterval(() => { if (document.visibilityState === 'visible' && route().name === 'auto' && /^(bizinfo|editorial|domains)$/.test(route().tab) && !pubR.loading && !(document.activeElement && /^(arQ)$/.test(document.activeElement.id))) loadPub(); }, 60000);
   // ---- Opt-in forms (Pathfinder): every website with a form problem, Critical first ----
   const optR = { data: null, loading: false, error: '', sev: '', q: '', list: 'clean', lq: '' };
   async function loadOptin() {
@@ -9638,7 +9739,7 @@
         <details class="op-col" ${pr.next.length ? 'open' : ''}><summary><b>Next up</b> <span class="small muted">${pr.pending} website${pr.pending === 1 ? '' : 's'}</span></summary>
           <ol class="small">${pr.next.map((x) => `<li>${site(x)} <span class="faint">\u2014 ${esc(x.why)}</span></li>`).join('') || '<li class="faint">Nothing waiting.</li>'}</ol>${pr.pending > pr.next.length ? `<div class="small faint">and ${pr.pending - pr.next.length} more</div>` : ''}</details>
         <details class="op-col" ${pr.quiet.length ? 'open' : ''}><summary><b>Published, read again after ${esc(String(pr.delayH))} quiet hours</b> <span class="small muted">${pr.quiet.length}</span></summary>
-          <ul class="small">${pr.quiet.slice(0, 30).map((x) => `<li>${site(x)} <span class="faint">\u2014 published ${esc(fmtWhen(Date.parse(x.pub)))}, read after ${esc(fmtWhen(x.readyAt))} unless published again</span></li>`).join('') || '<li class="faint">None right now.</li>'}</ul></details>
+          <ul class="small">${pr.quiet.slice(0, 30).map((x) => `<li>${site(x)} <span class="faint">\u2014 published ${esc(fmtWhen(Date.parse(x.pub)))} by ${pubWho(x.by)}, read after ${esc(fmtWhen(x.readyAt))} unless published again</span></li>`).join('') || '<li class="faint">None right now.</li>'}</ul></details>
       </div>
       <div class="op-list">
         <div class="row-gap op-list-head"><b>Websites checked</b>
@@ -9701,6 +9802,7 @@
     const edSites = d.sites.map((x) => Object.assign({}, x, { issues: x.issues.filter(isStock) })).filter((x) => x.issues.length);
     const domSites = ((live.data && live.data.sites) || []).filter((x) => x.dom && domProblem(x.dom));
     if (tab === 'optin' && !optR.data && !optR.loading && !optR.error) loadOptin();
+    if (/^(bizinfo|editorial|domains)$/.test(tab) && !pubR.data && !pubR.loading && !pubR.error) loadPub();
     const tabs = [['bizinfo', '🔎 Business Info', bizSites.length], ['editorial', '📷 Editorial photos', edSites.length], ['optin', '📝 Opt-in forms', optR.data ? optR.data.formsAffected : ''], ['domains', '🌐 Domains', live.data ? domSites.length : '…'], ['quiet', '📭 Forms gone quiet', ''], ['seo', '🔍 SEO websites', '']];
     const head = `<div class="page-head"><div><h1>Auto audits</h1><div class="muted">What the automatic checks found on the live websites, kept apart from the Audits tab (audits done by hand). ${d.read ? `${d.read} websites read so far.` : ''}</div></div>
       <div class="row-gap"><button class="btn" id="arRefresh" ${autoR.loading ? 'disabled' : ''}>${autoR.loading ? 'Loading\u2026' : '\u21bb Refresh'}</button> <a class="btn ghost" href="#/settings/autoaudits">\u2699 Settings</a></div></div>
@@ -9723,7 +9825,7 @@
           ${i.ctx && i.ctx !== i.value ? `<div class="small muted">\u201c${esc(i.ctx)}\u201d</div>` : ''}
           <div class="small">${(i.pages || []).map((p) => `<a href="https://${esc(x.domain)}${esc(p)}" target="_blank" rel="noopener" class="mono">${esc(p)}</a>`).join(' \u00b7 ')}${i.stockId ? ` \u00b7 <a href="https://www.shutterstock.com/image-photo/${esc(i.stockId)}" target="_blank" rel="noopener">Shutterstock \u2197</a>` : ''}</div></div></div>
           ${d.canRule ? `<button class="btn sm ghost" data-arok="${esc(x.id)}" data-key="${esc(i.k)}" title="Not a problem for this website: it is not reported again">Not a problem</button>` : ''}</li>`;
-      body = `<div class="ar-filters row-gap">
+      body = `${pubPanelHtml(tab === 'editorial' ? 'editorial photos' : 'Business Info')}<div class="ar-filters row-gap">
           <input type="search" id="arQ" placeholder="Search websites, values\u2026" value="${esc(autoR.q)}">
           ${tab === 'bizinfo' ? `<select id="arType"><option value="">Every kind</option>${types.map((t) => `<option value="${esc(t)}" ${autoR.type === t ? 'selected' : ''}>${esc(AR_TYPE[t] || t)}</option>`).join('')}</select>` : ''}
           <select id="arSev"><option value="">Every severity</option><option value="critical" ${autoR.sev === 'critical' ? 'selected' : ''}>Critical</option><option value="check" ${autoR.sev === 'check' ? 'selected' : ''}>To check</option></select>
@@ -9733,11 +9835,12 @@
           return `<details class="panel ar-site" ${open ? 'open' : ''} data-arsite="${esc(x.id + tab)}"><summary>
             <div class="ar-s-head"><b>${esc(x.name || x.domain || x.id)}</b> <a class="small" href="https://${esc(x.domain)}" target="_blank" rel="noopener">${esc(x.domain)} \u2197</a>
               ${crit ? `<span class="badge sev-critical">${crit} critical</span>` : ''}${x.issues.length - crit ? `<span class="badge sev-warning">${x.issues.length - crit} to check</span>` : ''}</div>
-            <div class="small faint">Read ${esc(fmtWhen(x.at))} \u00b7 ${x.pages} pages \u00b7 <a href="#/dr/${esc(x.id)}/auto-audit">Website profile</a>${x.recId ? ` \u00b7 <a href="#/site/${esc(x.recId)}">Its audit</a>` : ''}</div></summary>
+            <div class="small faint">Read ${esc(fmtWhen(x.at))} \u00b7 ${x.pages} pages \u00b7 ${pubLine(x.id) ? pubLine(x.id) + ' \u00b7 ' : ''} <a href="#/dr/${esc(x.id)}/auto-audit">Website profile</a>${x.recId ? ` \u00b7 <a href="#/site/${esc(x.recId)}">Its audit</a>` : ''}</div></summary>
             <ul class="ar-items">${x.issues.map((i) => item(x, i)).join('')}</ul></details>`; }).join('')}</div>`}`;
     } else if (tab === 'domains') {
-      body = !live.data ? '<div class="empty">Loading\u2026</div>' : !domSites.length ? '<div class="empty">Every live domain is working.</div>' : `<div class="table-wrap"><table class="grid"><thead><tr><th>Website</th><th>Domain</th><th>Problem</th><th></th></tr></thead><tbody>
-        ${domSites.map((x) => `<tr><td>${esc(x.name || x.id)}</td><td><a href="https://${esc(x.domain)}" target="_blank" rel="noopener">${esc(x.domain)} \u2197</a></td><td><span class="badge ${DOM_CLS[x.dom.status] || 'sev-warning'}">${DOM_ICON[x.dom.status] || '\u26a0'} ${esc(x.dom.label || x.dom.status)}</span></td><td><a href="#/dr/${esc(x.id)}">Profile</a></td></tr>`).join('')}</tbody></table></div>
+      body = (!live.data ? '<div class="empty">Loading\u2026</div>' : !domSites.length ? '<div class="empty">Every live domain is working.</div>' : `<div class="table-wrap"><table class="grid"><thead><tr><th>Website</th><th>Domain</th><th>Problem</th><th>Last published</th><th></th></tr></thead><tbody>
+        ${domSites.map((x) => `<tr><td>${esc(x.name || x.id)}</td><td><a href="https://${esc(x.domain)}" target="_blank" rel="noopener">${esc(x.domain)} \u2197</a></td><td><span class="badge ${DOM_CLS[x.dom.status] || 'sev-warning'}">${DOM_ICON[x.dom.status] || '\u26a0'} ${esc(x.dom.label || x.dom.status)}</span></td><td class="small">${pubLine(x.id) || '<span class="faint">\u2014</span>'}</td><td><a href="#/dr/${esc(x.id)}">Profile</a></td></tr>`).join('')}</tbody></table></div>`) + `
+        ${domPubHtml()}
         <p class="small muted">Registrations running out, and the daily report: <a href="#/live/trends">Domain monitoring</a>.</p>`;
     } else if (tab === 'quiet') {
       body = `<div class="panel ar-link"><p>Websites whose forms have gone quiet are listed in <b>Lead analysis</b>, with how long and how often they usually get enquiries.</p><a class="btn primary" href="#/analysis/quiet">Open Forms gone quiet</a></div>`;
@@ -9748,7 +9851,7 @@
         <div class="row-gap"><a class="btn primary" href="#/live/seo">Open SEO websites</a> <button class="btn" id="arSeoAudits">Their audits</button></div></div>`;
     }
     $('#view').innerHTML = head + body;
-    $('#arRefresh').onclick = () => { loadAuto(); if (tab === 'domains') loadLive(false).then(() => renderAuto(tab)); if (tab === 'optin') loadOptin(); };
+    $('#arRefresh').onclick = () => { loadAuto(); if (tab === 'domains') loadLive(false).then(() => renderAuto(tab)); if (tab === 'optin') loadOptin(); if (/^(bizinfo|editorial|domains)$/.test(tab)) loadPub(); };
     if (tab === 'optin') bindOptinTab();
     if ($('#arQ')) $('#arQ').oninput = (e) => { autoR.q = e.target.value; clearTimeout(autoR.t); autoR.t = setTimeout(() => { renderAuto(tab); const q = $('#arQ'); if (q) { q.focus(); q.setSelectionRange(q.value.length, q.value.length); } }, 250); };
     if ($('#arType')) $('#arType').onchange = (e) => { autoR.type = e.target.value; renderAuto(tab); };

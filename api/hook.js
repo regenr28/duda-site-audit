@@ -76,6 +76,25 @@ function watchPatch(prev, siteId, at, changes) {
   return Object.assign(w, changes);
 }
 
+const HOOKEV_KEEP = 5000;
+/** The few details of an event worth showing in the webhook log. Allow-listed on purpose. */
+export function evSummary(type, d) {
+  d = d || {};
+  const o = {};
+  const pick = (k, v) => { if (v !== undefined && v !== null && v !== '') o[k] = typeof v === 'boolean' ? v : String(v).slice(0, 120); };
+  if (type === 'PUBLISH') { pick('first_publish', d.first_publish); pick('republish', d.republish); }
+  if (type === 'DOMAIN_UPDATED') pick('domain', d.domain);
+  if (type === 'CERTIFICATE_CREATED') { pick('status', d.deployment_status); pick('domains', [].concat(d.domains || []).slice(0, 5).join(', ')); }
+  if (/CONVERSATION|COMMENT/.test(type)) {
+    const ctx = d.conversation_context || {};
+    pick('thread', ctx.conversation_number); pick('page', ctx.page_uuid);
+    pick('status', d.conversation_properties && d.conversation_properties.status);
+  }
+  if (type === 'CONTACT_FORM_SENT_V2') { const f = d.form_data || d; pick('form', f.form_name || f.formName); pick('page', f.pageName || f.page_name || f.page); }
+  if (type === 'SITE_TEMPLATE_SWITCHED') pick('template', d.template_id);
+  return o;
+}
+
 async function handler(req, res) {
   res.setHeader('Cache-Control', 'no-store');
   const key = await hookKey();
@@ -120,6 +139,14 @@ async function handler(req, res) {
     const by = str(ev.source && ev.source.account_name).toLowerCase();
     const d = ev.data || {};
     touched++;
+    // The webhook log in Settings: every event, what it was, which website, who did it. Only a few
+    // harmless details are kept, never what a visitor typed into a form or what a comment said.
+    cmds.push(['LPUSH', P + 'hookev', JSON.stringify({ t: at, rx: now(), type, site: siteId, by, d: evSummary(type, d) })]);
+    const hh = new Date(Date.parse(now())).toISOString();
+    cmds.push(['HINCRBY', P + 'hookcnt:' + hh.slice(0, 10), hh.slice(11, 13) + '|' + (type || 'UNKNOWN'), 1],
+      ['EXPIRE', P + 'hookcnt:' + hh.slice(0, 10), 40 * 86400]);
+    // Who published each website, for the audit tabs' "Published … by …".
+    if (type === 'PUBLISH') cmds.push(['HSET', P + 'pubby', siteId, JSON.stringify({ at, by })]);
 
     // ---- comments -------------------------------------------------------
     if (/^(NEW_CONVERSATION|NEW_COMMENT|CONVERSATION_UPDATED|COMMENT_EDITED|COMMENT_DELETED)$/.test(type)) {
@@ -249,6 +276,7 @@ async function handler(req, res) {
     cmds.push(...evCmds(historyLines));
     cmds.push(['LPUSH', P + 'hooklog', JSON.stringify({ at: now(), n: touched, types: events.map((e) => str(e.event_type)).slice(0, 8), verified })],
       ['LTRIM', P + 'hooklog', 0, LOG_KEEP - 1]);
+    cmds.push(['LTRIM', P + 'hookev', 0, HOOKEV_KEEP - 1]);
     // Only a comment event moves the comment version. Every open tab reloads the whole comment list
     // when this number changes, so bumping it for publishes and form submissions too made each of
     // those cost a full reload in every open browser.

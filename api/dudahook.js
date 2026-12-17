@@ -4,6 +4,7 @@
 // that subscription with Duda's own webhook methods, using the same API credentials the app
 // already uses for everything else.
 //
+// GET  /api/dudahook?op=events / op=counts  → the webhook log: every event received, and how many per hour
 // GET  /api/dudahook?op=status                → our subscriptions, the events this account offers, and whether deliveries are arriving
 // POST /api/dudahook { op: 'connect' }        → subscribe for the whole account
 // POST /api/dudahook { op: 'active', id, on } → pause or resume one subscription
@@ -12,7 +13,7 @@
 // Admins only. The address we register carries a secret only the app knows, so nothing else can
 // post pretend events at us.
 import crypto from 'node:crypto';
-import { metered, redis, P, requireUser, readBody, jparse, fetchWithTimeout, appUrl, OWNER_EMAIL , denyUnless } from './_lib.js';
+import { metered, redis, P, requireUser, readBody, jparse, unpackJSON, fetchWithTimeout, appUrl, OWNER_EMAIL , denyUnless } from './_lib.js';
 
 const DUDA = process.env.DUDA_API_BASE || 'https://api.duda.co/api';
 const TAG = 'duda-site-auditor';          // so we can tell our own subscription from anyone else's
@@ -60,6 +61,52 @@ async function ourEndpoint(req, make) {
 }
 const mask = (url) => String(url || '').replace(/k=[^&]+/, 'k=••••••••');
 
+/** What each event means, in plain words, for the webhook log. */
+export const EVENT_INFO = {
+  NEW_CONVERSATION: 'Someone started a new comment thread on a page',
+  NEW_COMMENT: 'Someone replied in a comment thread',
+  CONVERSATION_UPDATED: 'A comment thread was resolved or reopened',
+  COMMENT_EDITED: 'A comment was edited',
+  COMMENT_DELETED: 'A comment was deleted',
+  PUBLISH: 'The website was published (the auto audits read it again after the quiet hours)',
+  UNPUBLISH: 'The website was taken offline',
+  CONTACT_FORM_SENT_V2: 'A visitor sent a form (what they typed is not kept here)',
+  DOMAIN_UPDATED: 'The website\u2019s domain was connected or changed',
+  CERTIFICATE_CREATED: 'Duda issued (or failed to issue) the website\u2019s security certificate',
+  SITE_CREATED: 'A new website was created',
+  SITE_RESTORED: 'The website was restored from a backup',
+  SITE_RESET: 'The website was reset',
+  SITE_TEMPLATE_SWITCHED: 'The website was switched to another template',
+};
+
+async function siteNames() {
+  const [raw] = await redis(['GET', P + 'dudasites']);
+  const list = unpackJSON(raw);
+  const m = {}; ((list && list.sites) || []).forEach((x) => { m[String(x.id)] = { n: x.name || '', d: x.domain || '' }; });
+  return m;
+}
+
+async function hookEvents(q = {}) {
+  const limit = Math.min(5000, Math.max(1, Number(q.limit) || 500));
+  const type = String(q.type || '').toUpperCase(); const site = String(q.site || ''); const text = String(q.q || '').toLowerCase().trim();
+  const [[raw, total], names] = await Promise.all([redis(['LRANGE', P + 'hookev', 0, 4999], ['LLEN', P + 'hookev']), siteNames()]);
+  const all = (raw || []).map((x) => jparse(x)).filter(Boolean).map((e) => Object.assign(e, { name: (names[e.site] || {}).n || '', domain: (names[e.site] || {}).d || '' }));
+  const types = {}; all.forEach((e) => { types[e.type] = (types[e.type] || 0) + 1; });
+  const rows = all.filter((e) => (!type || e.type === type) && (!site || e.site === site)
+    && (!text || [e.type, e.site, e.name, e.domain, e.by, JSON.stringify(e.d || {})].join(' ').toLowerCase().includes(text)));
+  return { total: Number(total) || 0, kept: all.length, oldest: all.length ? all[all.length - 1].rx : '', types, info: EVENT_INFO, matched: rows.length, rows: rows.slice(0, limit) };
+}
+
+async function hookCounts(days) {
+  days = Math.min(35, Math.max(1, days));
+  const keys = []; for (let i = 0; i < days; i++) keys.push(new Date(Date.now() - i * 86400000).toISOString().slice(0, 10));
+  const got = await redis(...keys.map((k) => ['HGETALL', P + 'hookcnt:' + k]));
+  // [{ at: ISO hour (UTC), type, n }]
+  const hours = [];
+  keys.forEach((day, i) => { const r = got[i] || []; for (let j = 0; j < r.length; j += 2) { const [hh, type] = String(r[j]).split('|'); hours.push({ at: `${day}T${hh}:00:00Z`, type, n: Number(r[j + 1]) || 0 }); } });
+  return { days, hours: hours.sort((a, b) => (a.at < b.at ? 1 : -1)), info: EVENT_INFO };
+}
+
 async function handler(req, res) {
   res.setHeader('Cache-Control', 'no-store');
   const me = await requireUser(req, res);
@@ -69,6 +116,10 @@ async function handler(req, res) {
 
   try {
     const endpoint = await ourEndpoint(req, false);
+
+    // Settings → Duda webhook log: every event Duda has sent, newest first, and how many of each per hour.
+    if (req.method === 'GET' && req.query.op === 'events') return res.status(200).json(await hookEvents(req.query));
+    if (req.method === 'GET' && req.query.op === 'counts') return res.status(200).json(await hookCounts(Number(req.query.days) || 7));
 
     if (req.method === 'GET') {
       let hooks = [], types = [], apiError = '';
