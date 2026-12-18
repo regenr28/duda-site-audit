@@ -2610,3 +2610,5 @@ table.findings .st-when .sw-add { color: var(--muted); }
 .hk-kv { display: inline-block; margin-right: 8px; }
 .hk-types td.num, .hk-types th.num, .hk-hours .num { text-align: right; }
 .hk-hours { margin-bottom: 12px; }
+.rm-show { margin: 0 0 12px; }
+.rm-show-opts { display: grid; gap: 6px; margin-top: 4px; }

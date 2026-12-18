@@ -14302,6 +14302,8 @@ h2.st{font-size:22pt;color:#14263d;margin:0 0 4px;font-weight:800}.sub{font-size
     const ex = {}; CR_LEAVE.forEach((l) => { ex[l.k] = saved.ex && l.k in saved.ex ? !!saved.ex[l.k] : l.def; });
     const reps = scans.filter((y) => !y.now && y.auto);
     let type = x.now ? (saved.type || 'findings') : 'findings';
+    // Findings report: open items (what to fix) or, for the audit as it is today, fixed items only (what is done).
+    let show = x.now && saved.show === 'fixed' ? 'fixed' : 'open';
     let since = reps.length ? reps[0].at : (s.createdAt || '');
     const ymd = (d) => { const x = new Date(d || Date.now()); return isNaN(x) ? '' : `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, '0')}-${String(x.getDate()).padStart(2, '0')}`; };
     // The range is read as local days: from the start of "From" to the end of "To".
@@ -14311,6 +14313,9 @@ h2.st{font-size:22pt;color:#14263d;margin:0 0 4px;font-weight:800}.sub{font-size
         <label class="rm-type"><input type="radio" name="rmType" value="findings"><span><b>📋 Findings report</b><span class="small muted">What is on the website now and how to fix it: each finding explained, what was corrected since the scan before, and what was checked.${x.now ? '' : ` As of the scan on ${esc(dbDate(x.at))}.`}</span></span></label>
         <label class="rm-type ${x.now ? '' : 'off'}"><input type="radio" name="rmType" value="progress" ${x.now ? '' : 'disabled'}><span><b>🏆 Website health report</b><span class="small muted">The work completed, in plain words and grouped (“Brand Consistency — Standardized the business name in the page title”). Only completed work is listed. You read and edit the wording before the PDF is made.${x.now ? '' : ' Made from the audit as it is today: open it from today’s report.'}</span></span></label>
       </div>
+      <div class="rm-show"><div class="k">Show</div><div class="rm-show-opts">
+        <label class="rm-l"><input type="radio" name="rmShow" value="open"> <span><b>Open items</b> <span class="small faint">what is on the website now and how to fix it</span></span></label>
+        <label class="rm-l ${x.now ? '' : 'off'}"><input type="radio" name="rmShow" value="fixed" ${x.now ? '' : 'disabled'}> <span><b>Fixed items only</b> <span class="small faint">what is done: critical fixes first, each with before and after, why it matters, and the team\u2019s screenshots${x.now ? '' : '. Made from the audit as it is today: open it from today\u2019s report'}</span></span></label></div></div>
       <div class="rm-opts"><div class="k">Include</div>
         <label class="rm-l"><input type="checkbox" id="rmNotes" ${saved.notes === false ? '' : 'checked'}> <span><b>The team\u2019s notes and screenshots</b> <span class="small faint">comments on each item, with the pictures attached to them</span></span></label>
       </div>
@@ -14329,15 +14334,23 @@ h2.st{font-size:22pt;color:#14263d;margin:0 0 4px;font-weight:800}.sub{font-size
     try { base = await crScanItems(s, x); } catch (e) { $('#crMsg').textContent = e.message; return; }
     const draw = () => {
       $$('[name=rmType]', root).forEach((r) => { r.checked = r.value === type; });
-      $('.rm-since', root).hidden = type !== 'progress';
-      const pend = crItems(s, base, {});
-      const rg = rangeOf(); const fixedAll = type === 'progress' ? crFixed(s, rg.from, {}, rg.to) : [];
+      $$('[name=rmShow]', root).forEach((r) => { r.checked = r.value === show; });
+      const done = type === 'progress' || show === 'fixed';
+      $('.rm-show', root).hidden = type !== 'findings';
+      $('.rm-since', root).hidden = !done;
+      const pend = show === 'fixed' && type === 'findings' ? [] : crItems(s, base, {});
+      const rg = rangeOf(); const fixedAll = done ? crFixed(s, rg.from, {}, rg.to) : [];
       CR_LEAVE.forEach((l) => { const c = pend.filter(l.test).length + fixedAll.filter(l.test).length; const el = $(`[data-rmn="${l.k}"]`, root); if (el) el.textContent = c ? `${c} item${c === 1 ? '' : 's'}` : 'none'; });
-      const p = crItems(s, base, ex).length; const f = type === 'progress' ? crFixed(s, rg.from, ex, rg.to).length : 0;
+      const p = crItems(s, base, ex).length; const fl = done ? crFixed(s, rg.from, ex, rg.to) : []; const f = fl.length;
+      const fc = fl.filter((y) => y.severity === 'critical').length;
       $('#rmGo', root).textContent = type === 'progress' ? 'Next: review the wording' : 'Make the PDF';
-      $('#rmSum', root).innerHTML = type === 'progress' ? `The report will cover <b>${f}</b> completed update${f === 1 ? '' : 's'} (completed work only).` : `The report will cover <b>${p}</b> open item${p === 1 ? '' : 's'}.`;
+      $('#rmGo', root).disabled = type === 'findings' && show === 'fixed' && !f;
+      $('#rmSum', root).innerHTML = type === 'progress' ? `The report will cover <b>${f}</b> completed update${f === 1 ? '' : 's'} (completed work only).`
+        : show === 'fixed' ? (f ? `The report will cover <b>${f}</b> fixed item${f === 1 ? '' : 's'}${fc ? `, <b>${fc}</b> of them critical` : ''} (fixed items only, nothing still open).` : 'Nothing was fixed in these dates: choose an earlier start date.')
+        : `The report will cover <b>${p}</b> open item${p === 1 ? '' : 's'}.`;
     };
     $$('[name=rmType]', root).forEach((r) => (r.onchange = () => { type = r.value; draw(); }));
+    $$('[name=rmShow]', root).forEach((r) => (r.onchange = () => { show = r.value; draw(); }));
     ['#rmFrom', '#rmTo'].forEach((q) => { if ($(q, root)) $(q, root).onchange = () => { $('#rmQuick', root).value = ''; draw(); }; });
     if ($('#rmQuick', root)) $('#rmQuick', root).onchange = (e) => {
       const v = e.target.value; const now = new Date(); let a = null, b = now;
@@ -14352,11 +14365,12 @@ h2.st{font-size:22pt;color:#14263d;margin:0 0 4px;font-weight:800}.sub{font-size
     draw();
     $('#rmGo', root).onclick = async () => {
       const opt = { todo: type !== 'progress', notes: $('#rmNotes', root).checked };
-      try { localStorage.setItem('dsa:repmaker', JSON.stringify({ type, ex, todo: opt.todo, notes: opt.notes })); } catch (e) { /* not kept */ }
+      try { localStorage.setItem('dsa:repmaker', JSON.stringify({ type, show, ex, todo: opt.todo, notes: opt.notes })); } catch (e) { /* not kept */ }
       $('#rmGo', root).disabled = true;
       const msg = (t) => { const m = $('#crMsg'); if (m) m.textContent = t; };
       try {
         if (type === 'progress') { const rg = rangeOf(); if (rg.to && crTime(rg.to) < crTime(rg.from)) throw new Error('The end date is before the start date.'); await makeProgress(s, scans, rg.from, ex, msg, Object.assign(opt, { until: rg.to })); }
+        else if (show === 'fixed') { const rg = rangeOf(); if (rg.to && crTime(rg.to) < crTime(rg.from)) throw new Error('The end date is before the start date.'); await downloadFixedPdf(s, rg.from, rg.to, ex, msg, opt); }
         else await downloadClientPdf(s, x, scans, ex, msg, base, opt);
       } catch (e) { msg(e.message || String(e)); }
       const b = $('#rmGo'); if (b) b.disabled = false;
@@ -14443,6 +14457,77 @@ h2.st{font-size:22pt;color:#14263d;margin:0 0 4px;font-weight:800}.sub{font-size
     const out = crHtml(s, { entries, fixed, prevAt, at: x.now ? new Date().toISOString() : x.at, items });
     repImgs = {};
     await crPdf(s, out, msg, aiOk);
+  }
+  /** Findings report, fixed items only: what is done between two dates, critical fixes first, each with before and after. */
+  async function downloadFixedPdf(s, from, to, ex, msg, opt) {
+    const fixed = crFixed(s, from, ex || {}, to);
+    if (!fixed.length) throw new Error('Nothing was fixed in these dates.');
+    const entries = crEntries(s, fixed);
+    msg(`Writing up ${entries.length} fix${entries.length === 1 ? '' : 'es'}…`);
+    const aiOk = await crWriteFixed(s, entries, (d, n) => msg(`Writing up the fixes ${d}/${n}…`));
+    msg('Adding the before pictures…');
+    repImgs = await proofImages(s, entries.slice(0, 40).map((e) => e.items[0]));
+    if (!opt || opt.notes !== false) { msg('Adding the team\u2019s notes…'); await crLoadNotes(s, entries, msg); }
+    const out = crFixedHtml(s, { entries, fixed, from, to, at: new Date().toISOString() });
+    repImgs = {};
+    await crPdf(s, out, msg, aiOk);
+  }
+  function crFixedHtml(s, ctx) {
+    const { entries, fixed, from, to, at } = ctx;
+    const biz = s.businessName || (s.truth || {}).businessName || s.siteId;
+    const fmt = (d) => new Date(d).toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' });
+    const date = fmt(at);
+    const ended = to && crTime(to) < Date.now() - 86400000;
+    const endD = ended ? fmt(to) : date;
+    const span = fmt(from) === endD ? `on ${endD}` : `${fmt(from)} to ${endD}`;
+    const dom = liveDomain(s) || (s.truth || {}).domain || '';
+    const lk = (t) => esc(t).replace(/https?:\/\/[^\s<"\u201d)]+[^\s<"\u201d).,;:!?]/g, (u) => `<a href="${u}">${u}</a>`);
+    const link = (path) => `<a href="${esc(crUrl(s, path))}">${esc(crName(s, path))}</a> <span class="note">${esc(path)}</span>`;
+    const was = (f) => crUnq(f.found);
+    const now = (f) => crUnq(f.expected).replace(/^Suggested: /, '');
+    // "Expected" is sometimes the value it should be ("(254) 555-0100") and sometimes an instruction ("Real wording, or remove the element").
+    const instr = (t) => /^(real|remove|add|replace|use|write|change|update|set|make|fix|delete|link|point|give|keep|either|check|confirm|review)\b/i.test(t) || /\bor remove\b/i.test(t);
+    const after = (f, max) => { const a = now(f); return !a ? 'Corrected' : instr(a) ? `Corrected <span class="note">(${esc(a.slice(0, max))})</span>` : `\u201c${esc(a.slice(0, max))}\u201d`; };
+    const pagesFixed = new Set(); fixed.forEach((f) => (f.pages && f.pages.length ? f.pages : [f.path || '/']).forEach((p) => pagesFixed.add(p)));
+    const critN = fixed.filter((f) => f.severity === 'critical').length;
+    const rescanN = fixed.filter((f) => f.gone).length;
+    const crit = entries.filter((e) => e.sev === 'critical');
+    const rest = entries.filter((e) => e.sev !== 'critical');
+    const groups = []; rest.forEach((e) => { const g = (e.w.group || 'Content Refinements').trim(); let x = groups.find((y) => y.name.toLowerCase() === g.toLowerCase()); if (!x) { x = { name: g, list: [] }; groups.push(x); } x.list.push(e); });
+    groups.sort((a, b) => b.list.length - a.list.length);
+    const how = (e) => e.items.every((f) => f.gone) ? 'Confirmed by a later scan' : e.items.some((f) => f.gone) ? 'Confirmed by a later scan and by the team' : 'Marked done by the team';
+    const proof = (e) => { const f = e.items.find((x) => repImgs[x.id]); return f ? `<div class="proof"><div class="note">Before: where the problem was${repImgs[f.id].device ? ` (${esc(repImgs[f.id].device)})` : ''}</div><img src="${repImgs[f.id].src}" alt=""></div>` : ''; };
+    const ba = (f) => { const b = was(f), a = now(f); return b || a ? `<table class="ba"><tbody>${b ? `<tr><td class="ba-k ba-b">Before</td><td>\u201c${esc(b.slice(0, 220))}\u201d</td></tr>` : ''}<tr><td class="ba-k ba-a">After</td><td>${after(f, 220)}</td></tr></tbody></table>` : ''; };
+    const rowsTable = (e) => `<table class="rows"><thead><tr><th style="width:32%">Page</th><th>Before</th><th style="width:32%">After</th></tr></thead><tbody>${e.rows.slice(0, 25).map((r) => { const f = r.items[0]; return `<tr><td><a href="${esc(crUrl(s, r.path))}">${esc(crName(s, r.path))}</a><div class="note">${esc(r.path)}</div></td><td>${was(f) ? `\u201c${esc(was(f).slice(0, 120))}\u201d` : '\u2014'}</td><td>${after(f, 120)}</td></tr>`; }).join('')}</tbody></table>${e.rows.length > 25 ? `<p class="note">And ${e.rows.length - 25} more pages.</p>` : ''}`;
+    const itemHtml = (e) => `<div class="it${e.rows ? ' many' : ''}"><h4><span class="n ok">\u2713</span>${esc(e.w.title)}${e.sev === 'critical' ? '<span class="tag t-now">Was critical</span>' : ''}</h4>
+      <div class="where">${e.rows ? `${e.rows.length} pages` : link(e.path)}${!e.rows && e.pages.length > 1 ? ` and ${e.pages.length - 1} more page${e.pages.length === 2 ? '' : 's'}` : ''} \u00b7 ${esc(how(e))}</div>
+      ${e.w.purpose ? `<p><b class="lb">Why it matters:</b> ${lk(e.w.purpose)}</p>` : ''}
+      ${e.rows ? rowsTable(e) : ba(e.items[0]) + proof(e)}${crNotesHtml(e)}</div>`;
+    const tiles = [[fixed.length, 'items fixed'], [critN, 'were critical'], [pagesFixed.size, `page${pagesFixed.size === 1 ? '' : 's'} improved`], [rescanN, 'confirmed by a later scan']];
+    let n = 1;
+    const body = `<main>
+      <div class="kick">${esc(biz)} / ${esc(date)}</div>
+      <h1>Completed fixes</h1>
+      <p class="lede">${fixed.length} item${fixed.length === 1 ? '' : 's'} fixed on ${pagesFixed.size} page${pagesFixed.size === 1 ? '' : 's'}, ${esc(span.replace(/^(?!on )/, 'from '))}${critN ? `, including ${critN} critical` : ''}.</p>
+      <div class="meta">${dom ? `<a href="https://${esc(dom)}">${esc(dom)}</a> \u2022 ` : ''}Prepared for ${esc(biz)} and the website team. Only completed work is listed.</div>
+      <div class="tiles">${tiles.map(([v, l]) => `<div><b>${v}</b><span>${esc(l)}</span></div>`).join('')}</div>
+      ${crit.length ? `<div class="box"><h3>Critical fixes</h3><ol>${crit.slice(0, 8).map((e) => `<li>${esc(e.w.title)}${e.w.purpose ? ` \u2014 <span class="note">${esc(e.w.purpose)}</span>` : ''}</li>`).join('')}</ol>${crit.length > 8 ? `<p class="note">And ${crit.length - 8} more, below.</p>` : ''}</div>` : ''}
+      ${groups.length ? `<h3 style="margin:18px 0 6px;color:#14263d">Other fixes by subject</h3><table class="ck"><tbody>${groups.map((g) => `<tr><td class="ck-s ck-ok">\u2713</td><td><b>${esc(g.name)}</b></td><td class="ck-n"><span class="ck-good">${g.list.reduce((k, e) => k + e.items.length, 0)} fixed</span></td></tr>`).join('')}</tbody></table>` : ''}
+      ${crit.length ? `<section class="sec"><div class="kick">${String(++n).padStart(2, '0')} / Completed fixes</div><h2 class="st">Critical fixes</h2><div class="sub">Problems that could cost the business customers or trust, now corrected</div>${crit.map(itemHtml).join('')}</section>` : ''}
+      ${groups.length ? `<section class="sec"><div class="kick">${String(++n).padStart(2, '0')} / Completed fixes</div><h2 class="st">Other fixes</h2><div class="sub">${esc(span)}</div>${groups.map((g) => `<h3 class="grp">${esc(g.name)}</h3>${g.list.map(itemHtml).join('')}`).join('')}</section>` : ''}
+      <section class="sec"><div class="kick">${String(++n).padStart(2, '0')} / About</div><h2 class="st">About this report</h2>
+        <p class="note">This report lists only items fixed ${esc(span.replace(/^(?!on )/, 'from '))}. An item is listed when a later scan no longer found the problem, or when the team marked it done. \u201cBefore\u201d is what the audit found; \u201cAfter\u201d is the correction the audit expected, or \u201cCorrected\u201d when it was a change to make rather than a set wording. Before pictures were taken when the problem was found. False alarms and exempt items are never included.</p>
+      </section></main>`;
+    const css = CR_CSS + `.tiles{display:flex;gap:10px;margin:16px 0}.tiles div{flex:1;border:1px solid #d3dde6;border-radius:3px;padding:10px 12px;background:#f7fafc}.tiles b{display:block;font:800 22pt 'Archivo',Arial,sans-serif;color:#14263d;line-height:1.1}.tiles span{font-size:8.5pt;color:#5b6475}
+      table.ba{margin:6px 0 4px}table.ba td{padding:5px 8px;vertical-align:top}.ba-k{width:64px;font-weight:700;font-size:9pt}.ba-b{color:#a3341f;background:#fbeeea}.ba-a{color:#18794e;background:#e8f5ee}
+      .n.ok{color:#18794e}h3.grp{font-size:12pt;color:#1b6b9a;margin:14px 0 8px;border-bottom:1px solid #dfe5ec;padding-bottom:3px}
+      table.ck td{padding:7px 10px;vertical-align:top}table.ck tr:nth-child(even) td{background:#f4f7fa}.ck-s{width:22px;font:800 12pt Arial,sans-serif;text-align:center}.ck-ok{color:#1e8a4f}.ck-n{width:22%;text-align:right;font-size:9pt}.ck-good{color:#1e8a4f;font-weight:700}`;
+    const doc = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${esc(biz)} \u2014 Completed fixes</title>
+      <link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=Archivo:wght@600;700;800&family=Source+Sans+3:ital,wght@0,400;0,600;0,700;1,400&display=swap" rel="stylesheet">
+      <style>${css}</style></head><body>${body}</body></html>`;
+    const header = `<style>#header,#footer{padding:0!important}</style><div style="width:100%;height:0.46in;background:#14263d;color:#fff;font:700 7.5px Arial,sans-serif;letter-spacing:.08em;display:flex;align-items:center;justify-content:space-between;padding:0 0.72in;-webkit-print-color-adjust:exact;print-color-adjust:exact"><span>${esc(biz.toUpperCase())}</span><span>COMPLETED FIXES \u2022 ${esc(date.toUpperCase())}</span></div>`;
+    const footer = `<div style="width:100%;font:7.5px Arial,sans-serif;color:#7a8394;display:flex;justify-content:space-between;padding:0 0.72in"><span>Completed fixes \u2022 ${esc(span)}</span><span><span class="pageNumber"></span> / <span class="totalPages"></span></span></div>`;
+    return { doc, header, footer, name: `completed-fixes-${slug(biz)}-${String(at).slice(0, 10)}.pdf` };
   }
   // ---------- downloaded reports: one HTML file that opens in any browser and prints to PDF ----------
   function repDownload(name, html) {

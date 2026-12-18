@@ -4,6 +4,12 @@
 
 export const NEWS = [
   {
+    id: '2026-12-19-fixed-only', date: '2026-12-19', audience: 'all', tag: 'Reports',
+    title: 'Findings report: fixed items only',
+    what: 'Make a report has a new choice for the Findings report: Fixed items only. Pick the dates and the PDF lists only what was done, nothing still open: totals, the critical fixes first, then the other fixes by subject. Each fix shows before and after, why it matters, how it was confirmed (a later scan, or the team marked it done), and the team\u2019s notes and screenshots.',
+    where: ['<b>Walkthrough:</b> open an audit \u2192 <b>Report</b> tab \u2192 <b>📄 Make a report</b> \u2192 <b>Findings report</b> \u2192 Show: <b>Fixed items only</b>.'],
+  },
+  {
     id: '2026-12-18-hooklog', date: '2026-12-18', audience: 'admin', tag: 'Settings',
     title: 'Duda webhook log: see every notice Duda sends the app',
     what: 'Every notice Duda sends (a publish, a comment, a form sent, a domain change and so on) is now listed with what it means, the website, who did it and when. There is a count of each kind for the last 24 hours and 7 days, and a chart of the last 48 hours hour by hour, so a sudden burst is easy to spot. Search, filter by kind, and download a CSV. Form contents and comment text are never kept there.',

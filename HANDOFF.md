@@ -731,3 +731,9 @@ Why: the hhceramiccoatings.com owner scanned his website and found what the audi
 - app: Settings section `webhooks` (`drawHookLog`: kinds table, 48-hour bars + busiest-hours table, events table with type filter, search, show more, CSV; `hookR`). Auto audits: `pubR`/`loadPub` (60 s refresh on bizinfo/editorial/domains), `pubPanelHtml` on Business Info and Editorial, `pubLine(id)` on each site card and as the Domains "Last published" column, `domPubHtml` list on Domains; opt-in quiet list says who. Styles `.hk-*`. app v119, styles v70.
 - Who = the Duda account that published (an email); shown as the team member's name when that email is on the team. Publishes before 249 show "someone (not recorded)" unless the website's own feed has it.
 - Test tk/e2e_hooklog.py.
+
+## 250 — Findings report: Fixed items only (what's done, before → after)
+- Make a report (`openReportMaker`): Findings report gets **Show: Open items | Fixed items only** (`rmShow`, remembered as `show` in `dsa:repmaker`; fixed only for `x.now`). Fixed only shows the date range (same as the health report), summary "N fixed items, M critical", Make the PDF disabled when none.
+- `downloadFixedPdf(s, from, to, ex, msg, opt)`: `crFixed` → `crEntries` → `crWriteFixed` (same AI write-ups as the health report: title, purpose, group) → `proofImages` (before pictures) → `crLoadNotes` → `crFixedHtml`.
+- `crFixedHtml`: "Completed fixes" cover with tiles (items fixed, were critical, pages improved, confirmed by a later scan), Critical fixes box, other fixes by subject; sections Critical fixes / Other fixes; each fix: title (+ WAS CRITICAL), page, how confirmed, Why it matters, Before/After table (multi-page = Page/Before/After table), before picture, notes. "After" = `expected`, or "Corrected (…)" when `expected` reads as an instruction. File `completed-fixes-<biz>-<date>.pdf`. app v120, styles v71 (`.rm-show`).
+- Test: tk/e2e_clientpdf.py fixed-only block.
